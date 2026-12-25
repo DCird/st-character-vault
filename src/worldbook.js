@@ -147,11 +147,37 @@ export async function syncRecordToChatWorldbook(record) {
 export async function unsyncRecordFromChatWorldbook(name) {
   const th = getTavernHelper();
   if (!th.getChatWorldbookName || !th.deleteWorldbookEntries) {
-    throw new Error('缺少世界书删除接口');
+    return false;
   }
   const wbName = th.getChatWorldbookName('current');
   if (!wbName) return false;
-  const entryTitle = `角色:${name}`;
-  await th.deleteWorldbookEntries(wbName, (e) => e?.name === entryTitle, { render: 'immediate' });
-  return true;
+  const entryTitle = `角色:${String(name || '').trim()}`;
+  const res = await th.deleteWorldbookEntries(wbName, (e) => e?.name === entryTitle, { render: 'immediate' });
+  return Boolean(res?.deleted_entries?.length);
+}
+
+export async function unsyncRecordsBatchFromChatWorldbook(names) {
+  const th = getTavernHelper();
+  if (!th.getChatWorldbookName || !th.deleteWorldbookEntries) return 0;
+  const wbName = th.getChatWorldbookName('current');
+  if (!wbName) return 0;
+  const titleSet = new Set(names.map((n) => `角色:${String(n || '').trim()}`));
+  const res = await th.deleteWorldbookEntries(wbName, (e) => titleSet.has(e?.name), { render: 'immediate' });
+  return Array.isArray(res?.deleted_entries) ? res.deleted_entries.length : 0;
+}
+
+export async function clearAllVaultEntriesFromChatWorldbook(knownNames = []) {
+  const th = getTavernHelper();
+  if (!th.getChatWorldbookName || !th.deleteWorldbookEntries) {
+    throw new Error('未检测到酒馆助手世界书删除接口');
+  }
+  const wbName = th.getChatWorldbookName('current');
+  if (!wbName) return 0;
+  const nameTitles = new Set(knownNames.map((n) => `角色:${String(n || '').trim()}`));
+  const res = await th.deleteWorldbookEntries(
+    wbName,
+    (e) => e?.extra?.source === SOURCE_TAG || nameTitles.has(e?.name),
+    { render: 'immediate' }
+  );
+  return Array.isArray(res?.deleted_entries) ? res.deleted_entries.length : 0;
 }

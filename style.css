@@ -263,18 +263,48 @@
   border-color: #6ee7b7;
 }
 
-.cv-input,
-.cv-select,
-.cv-textarea {
-  box-sizing: border-box;
+.cv-modal .cv-input,
+.cv-modal .cv-select,
+.cv-modal .cv-textarea,
+.cv-sub-modal .cv-input,
+.cv-sub-modal .cv-select,
+.cv-sub-modal .cv-textarea {
+  box-sizing: border-box !important;
   width: 100%;
-  padding: 7px 9px;
-  border: 1px solid #cbd5e1;
-  border-radius: 8px;
-  font-size: 12.5px;
-  color: #0f172a;
-  background: #ffffff;
-  font-family: inherit;
+  padding: 7px 9px !important;
+  border: 1px solid #cbd5e1 !important;
+  border-radius: 8px !important;
+  font-size: 12.5px !important;
+  color: #0f172a !important;
+  background-color: #ffffff !important;
+  background-image: none !important;
+  font-family: inherit !important;
+  box-shadow: none !important;
+}
+
+.cv-modal .cv-input::placeholder,
+.cv-modal .cv-textarea::placeholder,
+.cv-sub-modal .cv-input::placeholder,
+.cv-sub-modal .cv-textarea::placeholder {
+  color: #94a3b8 !important;
+  opacity: 1 !important;
+}
+
+.cv-file-hidden {
+  display: none !important;
+}
+
+.cv-select-inline {
+  width: auto !important;
+  max-width: 100%;
+}
+
+.cv-char-check {
+  width: 18px !important;
+  height: 18px !important;
+  accent-color: #4f46e5;
+  cursor: pointer;
+  flex-shrink: 0;
 }
 
 .cv-textarea {
