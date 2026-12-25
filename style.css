@@ -342,7 +342,6 @@
   border-radius: 9px;
   overflow: hidden;
   background: #f1f5f9;
-  cursor: pointer;
   display: flex;
   flex-direction: column;
   padding: 0;
@@ -354,14 +353,15 @@
 
 .cv-portrait-opt img {
   width: 100%;
-  height: 112px;
+  height: 120px;
   object-fit: cover;
   display: block;
+  cursor: zoom-in;
 }
 
 .cv-portrait-src {
   font-size: 10px;
-  padding: 3px 4px;
+  padding: 3px 5px;
   color: #334155;
   background: #ffffff;
   text-align: center;
@@ -369,6 +369,84 @@
   overflow: hidden;
   text-overflow: ellipsis;
 }
+
+.cv-portrait-acts {
+  display: flex;
+  gap: 4px;
+  padding: 4px;
+  background: #f8fafc;
+  border-top: 1px solid #e2e8f0;
+}
+
+.cv-portrait-acts button {
+  flex: 1;
+  min-width: 0;
+  padding: 3px 4px;
+  min-height: 24px;
+  font-size: 10.5px;
+}
+
+.cv-lightbox {
+  position: fixed;
+  inset: 0;
+  z-index: 100200;
+  background: rgba(2, 6, 23, 0.9);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  padding: 14px;
+  box-sizing: border-box;
+  font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+}
+
+.cv-lightbox-img {
+  max-width: 94vw;
+  max-height: 74vh;
+  object-fit: contain;
+  border-radius: 10px;
+  box-shadow: 0 12px 36px rgba(0, 0, 0, 0.65);
+  background: #0f172a;
+}
+
+.cv-lightbox-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  max-width: 92vw;
+  background: rgba(15, 23, 42, 0.88);
+  border: 1px solid rgba(148, 163, 184, 0.35);
+  border-radius: 12px;
+  padding: 8px 12px;
+  color: #f8fafc;
+  font-size: 12px;
+}
+
+.cv-log-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.cv-log-item {
+  box-sizing: border-box;
+  background: #ffffff;
+  border: 1px solid #e2e8f0;
+  border-left: 4px solid #64748b;
+  border-radius: 8px;
+  padding: 7px 9px;
+  font-size: 11.5px;
+  line-height: 1.45;
+  word-break: break-word;
+}
+
+.cv-log-pending { border-left-color: #0284c7; background: #f0f9ff; }
+.cv-log-success { border-left-color: #10b981; background: #ecfdf5; }
+.cv-log-error { border-left-color: #e11d48; background: #fff1f2; }
+.cv-log-info { border-left-color: #6366f1; }
 
 .cv-toast-box {
   position: fixed;

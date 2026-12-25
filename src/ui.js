@@ -32,9 +32,11 @@ import {
   unsyncRecordFromChatWorldbook,
   unsyncRecordsBatchFromChatWorldbook
 } from './worldbook.js';
+import { addLog, clearLogs, formatLogsText, getLogs, subscribeLogs } from './logger.js';
 
 const OVERLAY_ID = 'cv-main-overlay';
 const SUB_OVERLAY_ID = 'cv-sub-overlay';
+const LIGHTBOX_ID = 'cv-lightbox-overlay';
 const TOAST_BOX_ID = 'cv-toast-box';
 
 function el(tag, className = '', text = '') {
@@ -51,23 +53,69 @@ function fmtBytes(n) {
   return `${(n / (1024 * 1024)).toFixed(2)} MB`;
 }
 
-export function showToast(text, tone = 'success') {
+function getToastBox() {
   let box = document.getElementById(TOAST_BOX_ID);
   if (!box) {
     box = el('div', 'cv-toast-box');
     box.id = TOAST_BOX_ID;
     document.body.appendChild(box);
   }
+  return box;
+}
+
+export function showToast(text, tone = 'success', { duration = 3800, logAction = '' } = {}) {
+  const box = getToastBox();
   const t = el('div', 'cv-toast', text);
   t.setAttribute('role', 'status');
   t.setAttribute('aria-live', 'polite');
-  t.style.background = tone === 'error' ? '#be123c' : tone === 'info' ? '#0369a1' : '#047857';
+  t.style.background =
+    tone === 'error' ? '#be123c' : tone === 'pending' ? '#0284c7' : tone === 'info' ? '#0369a1' : '#047857';
   box.appendChild(t);
-  setTimeout(() => {
+
+  if (logAction) {
+    addLog(tone === 'error' ? 'error' : tone === 'pending' ? 'pending' : tone === 'info' ? 'info' : 'success', logAction, text);
+  }
+
+  let removed = false;
+  const dismiss = () => {
+    if (removed) return;
+    removed = true;
     try {
       t.remove();
     } catch (_) {}
-  }, 3600);
+  };
+  if (duration > 0) setTimeout(dismiss, duration);
+  return dismiss;
+}
+
+/**
+ * Wraps any async button action:
+ * - Logs start, success, and detailed error reason
+ * - If not finished within 280ms, shows a persistent blue "in progress" toast until settled
+ * - On error, dismisses pending toast and shows an explicit red error toast with root cause
+ */
+async function runWithStatus(actionLabel, asyncFn, { suppressPendingToast = false } = {}) {
+  addLog('pending', actionLabel, '开始执行');
+  let dismissPending = null;
+  const pendingTimer = suppressPendingToast
+    ? null
+    : setTimeout(() => {
+        dismissPending = showToast(`⏳ 进行中：${actionLabel}...`, 'pending', { duration: 0 });
+      }, 280);
+
+  try {
+    const result = await asyncFn();
+    if (pendingTimer) clearTimeout(pendingTimer);
+    if (dismissPending) dismissPending();
+    return result;
+  } catch (err) {
+    if (pendingTimer) clearTimeout(pendingTimer);
+    if (dismissPending) dismissPending();
+    const reason = err?.message || String(err) || '未知错误';
+    addLog('error', `${actionLabel}失败`, reason);
+    showToast(`❌ ${actionLabel}失败：${reason}`, 'error', { duration: 5500 });
+    throw err;
+  }
 }
 
 function downloadJson(obj, filename) {
@@ -82,7 +130,13 @@ function downloadJson(obj, filename) {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
+export function closeLightbox() {
+  const old = document.getElementById(LIGHTBOX_ID);
+  if (old) old.remove();
+}
+
 export function closeSubModal() {
+  closeLightbox();
   const old = document.getElementById(SUB_OVERLAY_ID);
   if (old) old.remove();
 }
@@ -91,6 +145,63 @@ export function closeVaultModal() {
   closeSubModal();
   const old = document.getElementById(OVERLAY_ID);
   if (old) old.remove();
+}
+
+// ========================
+// Fullscreen HD Portrait Lightbox (立绘鉴赏器)
+// ========================
+export function openPortraitLightbox({ src, caption = '', actionLabel = '', onAction = null }) {
+  closeLightbox();
+  const lb = el('div', 'cv-lightbox');
+  lb.id = LIGHTBOX_ID;
+  lb.setAttribute('role', 'dialog');
+  lb.setAttribute('aria-modal', 'true');
+
+  const img = document.createElement('img');
+  img.className = 'cv-lightbox-img';
+  img.referrerPolicy = 'no-referrer';
+  img.src = src;
+  img.alt = caption || '立绘鉴赏';
+
+  const dimSpan = el('span', '', caption ? `${caption}（加载中...）` : '正在加载高清大图...');
+  img.onload = () => {
+    const dim = img.naturalWidth && img.naturalHeight ? ` · ${img.naturalWidth}×${img.naturalHeight}` : '';
+    dimSpan.textContent = `${caption || '高清立绘'}${dim}`;
+  };
+  img.onerror = () => {
+    dimSpan.textContent = `❌ 该图片原图无法加载（可能源站限流或网络异常）`;
+    addLog('error', '大图鉴赏加载失败', src);
+  };
+
+  const bar = el('div', 'cv-lightbox-bar');
+  bar.appendChild(dimSpan);
+
+  if (actionLabel && typeof onAction === 'function') {
+    const actBtn = el('button', 'cv-btn cv-btn-primary cv-btn-sm', actionLabel);
+    actBtn.type = 'button';
+    actBtn.addEventListener('click', async () => {
+      actBtn.disabled = true;
+      try {
+        await onAction();
+        closeLightbox();
+      } catch (_) {
+        actBtn.disabled = false;
+      }
+    });
+    bar.appendChild(actBtn);
+  }
+
+  const closeBtn = el('button', 'cv-btn cv-btn-sm', '关闭鉴赏');
+  closeBtn.type = 'button';
+  closeBtn.addEventListener('click', () => closeLightbox());
+  bar.appendChild(closeBtn);
+
+  lb.addEventListener('click', (ev) => {
+    if (ev.target === lb) closeLightbox();
+  });
+
+  lb.append(img, bar);
+  document.body.appendChild(lb);
 }
 
 let activeRefresh = null;
@@ -102,7 +213,8 @@ async function tryAutoFetchPortraitForRecord(record, explicitQuery = '') {
     const res = await searchPortraitsOnline({
       name: record.name,
       work: record.work,
-      explicitQuery
+      explicitQuery,
+      page: 1
     });
     if (!res.items.length) return false;
     const first = res.items[0];
@@ -120,6 +232,7 @@ async function tryAutoFetchPortraitForRecord(record, explicitQuery = '') {
         },
         { pushHistory: false }
       );
+      addLog('success', `自动抓取立绘「${record.name}」`, `${first.source} · ${fmtBytes(compressed.sizeBytes)}`);
       return true;
     } catch (_) {
       upsertRecord(
@@ -132,13 +245,15 @@ async function tryAutoFetchPortraitForRecord(record, explicitQuery = '') {
       );
       return true;
     }
-  } catch (_) {
+  } catch (err) {
+    addLog('error', `自动抓取立绘「${record.name}」失败`, err.message || String(err));
     return false;
   }
 }
 
 // ========================
-// Portrait Picker & Lightweight Compressor Modal (Zero-AI Direct Scraping)
+// Portrait Picker & Lightweight Compressor Modal
+// (Zero-403 Verified Sources + Re-search / Next Batch + HD Lightbox)
 // ========================
 export function openPortraitModal(record, onChanged) {
   closeSubModal();
@@ -157,24 +272,41 @@ export function openPortraitModal(record, onChanged) {
   head.append(title, closeBtn);
   modal.appendChild(head);
 
+  // Current Portrait Preview Card (Click to HD Lightbox!)
   const previewCard = el('div', 'cv-card');
   const previewRow = el('div', 'cv-row');
   const previewImgBox = el('div', 'cv-avatar-box', '暂无');
-  previewImgBox.style.cursor = 'default';
+  previewImgBox.title = '点击大图鉴赏当前立绘';
   const infoCol = el('div', '');
   infoCol.style.cssText = 'flex:1;min-width:0;display:flex;flex-direction:column;gap:5px;';
   const sizeNote = el('div', 'cv-muted', '正在读取立绘状态...');
   const actRow = el('div', 'cv-row');
+  const viewCurBtn = el('button', 'cv-btn cv-btn-sm cv-btn-info', '大图鉴赏');
+  viewCurBtn.type = 'button';
   const clearBtn = el('button', 'cv-btn cv-btn-sm cv-btn-danger', '清除立绘');
   clearBtn.type = 'button';
+
+  let currentPreviewSrc = '';
+  let currentPreviewCap = '';
+
+  const openCurLightbox = () => {
+    if (!currentPreviewSrc) {
+      showToast('当前尚未设置立绘', 'info');
+      return;
+    }
+    openPortraitLightbox({ src: currentPreviewSrc, caption: currentPreviewCap });
+  };
+  viewCurBtn.addEventListener('click', openCurLightbox);
+  previewImgBox.addEventListener('click', openCurLightbox);
+
   clearBtn.addEventListener('click', async () => {
     await deletePortrait(record.id);
     upsertRecord({ ...record, id: record.id, portraitMeta: null }, { pushHistory: false });
-    showToast(`已清除「${record.name}」的立绘`, 'info');
+    showToast(`已清除「${record.name}」的立绘`, 'info', { logAction: '清除立绘' });
     if (onChanged) onChanged();
     openPortraitModal({ ...record, portraitMeta: null }, onChanged);
   });
-  actRow.appendChild(clearBtn);
+  actRow.append(viewCurBtn, clearBtn);
   infoCol.append(sizeNote, actRow);
   previewRow.append(previewImgBox, infoCol);
   previewCard.appendChild(previewRow);
@@ -182,135 +314,231 @@ export function openPortraitModal(record, onChanged) {
 
   const renderCurrentPreview = async () => {
     previewImgBox.textContent = '';
+    currentPreviewSrc = '';
+    currentPreviewCap = '';
     const stored = await getPortrait(record.id);
     if (stored?.dataUrl) {
       const img = document.createElement('img');
       img.src = stored.dataUrl;
       img.alt = record.name;
       previewImgBox.appendChild(img);
-      sizeNote.textContent = `本地 IndexedDB 轻量化存储 · ${fmtBytes(stored.sizeBytes)} · 来源：${stored.sourceLabel || '压缩'}`;
+      currentPreviewSrc = stored.dataUrl;
+      currentPreviewCap = `${record.name} · ${fmtBytes(stored.sizeBytes)} (${stored.sourceLabel || '本地压缩'})`;
+      sizeNote.textContent = `本地 IndexedDB 轻量化存储 · ${fmtBytes(stored.sizeBytes)} · 来源：${stored.sourceLabel || '压缩'}（点左侧立绘可大图鉴赏）`;
+      viewCurBtn.disabled = false;
     } else if (record.portraitMeta?.mode === 'url' && record.portraitMeta.url) {
       const img = document.createElement('img');
       img.src = record.portraitMeta.url;
       img.alt = record.name;
       previewImgBox.appendChild(img);
+      currentPreviewSrc = record.portraitMeta.url;
+      currentPreviewCap = `${record.name} · 外链 (${record.portraitMeta.source || '网络'})`;
       sizeNote.textContent = `轻量外链模式（0 本地占用）· 来源：${record.portraitMeta.source || '网络'}`;
+      viewCurBtn.disabled = false;
     } else {
       previewImgBox.textContent = '暂无';
-      sizeNote.textContent = '尚未设置立绘。可直接抓取萌娘百科/Bangumi/AniList 官方图，或选择本地图片/粘贴截图自动压至 ~25KB WebP。';
+      sizeNote.textContent = '尚未设置立绘。可直接从萌娘百科 / Fandom / Bangumi / AniList 抓取，或选相册图片压缩至 ~25KB WebP。';
+      viewCurBtn.disabled = true;
     }
   };
   renderCurrentPreview();
 
   const applyBlobOrUrl = async (src, label) => {
-    try {
-      const comp = await compressImageToDataUrl(src, {
-        maxSide: store.portraitMaxSide || 360,
-        quality: store.portraitQuality || 0.76
-      });
-      await putPortrait(record.id, comp.dataUrl, comp.sizeBytes, label);
-      const { record: updated } = upsertRecord(
-        { ...record, id: record.id, portraitMeta: { mode: 'idb', sizeBytes: comp.sizeBytes, source: label } },
-        { pushHistory: false }
-      );
-      Object.assign(record, updated);
-      await renderCurrentPreview();
-      showToast(`立绘已压缩入库：${comp.width}×${comp.height}，仅占 ${fmtBytes(comp.sizeBytes)}`, 'success');
-      if (onChanged) onChanged();
-    } catch (err) {
-      if (typeof src === 'string' && /^https?:\/\//i.test(src)) {
+    return runWithStatus(`压缩保存立绘「${record.name}」`, async () => {
+      try {
+        const comp = await compressImageToDataUrl(src, {
+          maxSide: store.portraitMaxSide || 360,
+          quality: store.portraitQuality || 0.76
+        });
+        await putPortrait(record.id, comp.dataUrl, comp.sizeBytes, label);
         const { record: updated } = upsertRecord(
-          { ...record, id: record.id, portraitMeta: { mode: 'url', url: src, source: label } },
+          { ...record, id: record.id, portraitMeta: { mode: 'idb', sizeBytes: comp.sizeBytes, source: label } },
           { pushHistory: false }
         );
         Object.assign(record, updated);
         await renderCurrentPreview();
-        showToast('源站限制跨域压缩，已自动切换为 0 占用轻量外链保存', 'info');
+        showToast(`立绘已压缩入库：${comp.width}×${comp.height}，仅占 ${fmtBytes(comp.sizeBytes)}`, 'success', {
+          logAction: `保存立绘「${record.name}」`
+        });
         if (onChanged) onChanged();
-      } else {
-        showToast(`处理图片失败：${err.message || err}`, 'error');
+      } catch (err) {
+        if (typeof src === 'string' && /^https?:\/\//i.test(src)) {
+          const { record: updated } = upsertRecord(
+            { ...record, id: record.id, portraitMeta: { mode: 'url', url: src, source: label } },
+            { pushHistory: false }
+          );
+          Object.assign(record, updated);
+          await renderCurrentPreview();
+          showToast('源站限制跨域压缩，已自动切换为 0 占用轻量外链保存', 'info', {
+            logAction: `外链保存立绘「${record.name}」`
+          });
+          if (onChanged) onChanged();
+        } else {
+          throw err;
+        }
       }
-    }
+    });
   };
 
-  // Zero-AI Danbooru High-Score + Moegirl + Smart Bangumi (+ optional Serper Google) Scraper
+  // Search Section with Source Filter + Re-search + Next Batch Pagination + Anti-Broken-Image Guard
   const searchCard = el('div', 'cv-card');
-  searchCard.appendChild(el('div', '', '无 AI 直抓高赞画师立绘（Danbooru精选 + 萌娘百科 + Bangumi）'));
+  searchCard.appendChild(el('div', '', '无 AI 直抓可靠立绘（Bing 智能图搜 + 萌娘百科 + Bangumi + AniList）'));
+
   const searchRow = el('div', 'cv-row');
   const qInput = el('input', 'cv-input');
   qInput.type = 'text';
   qInput.style.flex = '1';
-  qInput.placeholder = `留空自动搜「${record.name}${record.work ? ' ' + record.work : ''}」（支持角色+作品双词，如 maria bloodborne）`;
-  const searchBtn = el('button', 'cv-btn cv-btn-primary cv-btn-sm', '直接抓取');
+  qInput.placeholder = `留空搜「${record.name}${record.work ? ' ' + record.work : ''}」，或手输关键词重搜`;
+  const searchBtn = el('button', 'cv-btn cv-btn-primary cv-btn-sm', '搜索 / 重搜');
   searchBtn.type = 'button';
-  searchRow.append(qInput, searchBtn);
+  const nextPageBtn = el('button', 'cv-btn cv-btn-info cv-btn-sm', '换一批');
+  nextPageBtn.type = 'button';
+  nextPageBtn.disabled = true;
+  searchRow.append(qInput, searchBtn, nextPageBtn);
 
-  const ratingRow = el('div', 'cv-row');
-  let curRating = store.portraitRating || 'safe';
-  const rSafeBtn = el('button', `cv-btn cv-btn-sm ${curRating === 'safe' ? 'cv-btn-primary' : ''}`, '全年龄+微涩');
-  rSafeBtn.type = 'button';
-  const rAllBtn = el('button', `cv-btn cv-btn-sm ${curRating === 'all' ? 'cv-btn-danger' : ''}`, '不限分级（含R18）');
-  rAllBtn.type = 'button';
-  const syncRatingUi = () => {
-    rSafeBtn.className = `cv-btn cv-btn-sm ${curRating === 'safe' ? 'cv-btn-primary' : ''}`;
-    rAllBtn.className = `cv-btn cv-btn-sm ${curRating === 'all' ? 'cv-btn-danger' : ''}`;
+  let currentPage = 1;
+  let currentSource = 'all';
+  let lastQuery = '';
+
+  const srcRow = el('div', 'cv-row');
+  const srcDefs = [
+    ['all', '全部源'],
+    ['bing', 'Bing智能图搜'],
+    ['moegirl', '萌娘百科'],
+    ['bangumi', 'Bangumi'],
+    ['anilist', 'AniList']
+  ];
+  if (store.serperApiKey) srcDefs.push(['serper', 'Google搜图']);
+
+  const srcBtns = new Map();
+  const updateSrcUi = () => {
+    for (const [k, btn] of srcBtns.entries()) {
+      btn.className = `cv-btn cv-btn-sm ${currentSource === k ? 'cv-btn-primary' : ''}`;
+    }
   };
-  rSafeBtn.addEventListener('click', () => {
-    curRating = 'safe';
-    syncRatingUi();
-  });
-  rAllBtn.addEventListener('click', () => {
-    curRating = 'all';
-    syncRatingUi();
-  });
-  ratingRow.append(el('span', 'cv-muted', '分级：'), rSafeBtn, rAllBtn);
+  for (const [k, lbl] of srcDefs) {
+    const b = el('button', `cv-btn cv-btn-sm ${currentSource === k ? 'cv-btn-primary' : ''}`, lbl);
+    b.type = 'button';
+    b.addEventListener('click', () => {
+      currentSource = k;
+      updateSrcUi();
+      runSearch(1);
+    });
+    srcBtns.set(k, b);
+    srcRow.appendChild(b);
+  }
 
   const grid = el('div', 'cv-portrait-grid');
-  const statusHint = el('div', 'cv-muted', '优先抓取 Danbooru 全站高赞单人立绘（自动消歧角色+作品），点选任一张自动压缩至 ~25KB WebP。');
+  const statusHint = el('div', 'cv-muted', '点击图片可高清大图鉴赏，确认好看再点「选用」压缩入库；不满意可点「换一批」或改词重搜。');
 
-  searchBtn.addEventListener('click', async () => {
+  const runSearch = async (pageNum) => {
+    const q = qInput.value.trim();
+    currentPage = pageNum;
+    lastQuery = q;
     searchBtn.disabled = true;
-    searchBtn.textContent = '抓取中...';
-    statusHint.textContent = '正在匹配角色标签并拉取高赞立绘...';
+    nextPageBtn.disabled = true;
     grid.textContent = '';
+    statusHint.textContent = `正在拉取第 ${pageNum} 批立绘...`;
+
     try {
-      const res = await searchPortraitsOnline({
-        name: record.name,
-        work: record.work,
-        explicitQuery: qInput.value.trim(),
-        ratingMode: curRating
-      });
+      const res = await runWithStatus(`抓取「${q || record.name}」第${pageNum}批立绘`, () =>
+        searchPortraitsOnline({
+          name: record.name,
+          work: record.work,
+          explicitQuery: q,
+          page: pageNum,
+          sourceFilter: currentSource
+        })
+      );
+
       if (!res.items.length) {
-        statusHint.textContent = `未抓到「${res.queryUsed}」的高赞立绘，可换角色英文名+作品名（如 lady maria）或直接点下方选本地图片。`;
-      } else {
-        const tagNote = res.resolvedTag ? `（命中角色Tag：${res.resolvedTag}）` : '';
-        statusHint.textContent = `共抓到 ${res.items.length} 张精选立绘${tagNote}，点选即压缩入库：`;
-        for (const item of res.items) {
-          const btn = el('button', 'cv-portrait-opt');
-          btn.type = 'button';
-          const im = document.createElement('img');
-          im.src = item.url;
-          im.alt = item.title;
-          im.loading = 'lazy';
-          im.referrerPolicy = 'no-referrer';
-          const cap = el('div', 'cv-portrait-src', `${item.source} · ${item.title}`);
-          btn.append(im, cap);
-          btn.addEventListener('click', () => applyBlobOrUrl(item.url, item.source));
-          grid.appendChild(btn);
+        statusHint.textContent = `第 ${pageNum} 批未找到候选图（${res.diagnostics.join(' | ')}）。可修改关键词（例如改搜角色英文名/中文全名）再点「搜索 / 重搜」。`;
+        if (pageNum > 1) {
+          showToast('已经没有更多批次结果，可换关键词重新搜索', 'info');
+        } else {
+          showToast(`未找到「${res.queryUsed}」的立绘，请尝试更换关键词或查看运行日志`, 'error');
         }
+        return;
       }
-    } catch (err) {
-      statusHint.textContent = `抓取出错：${err.message || err}`;
+
+      let aliveCount = res.items.length;
+      const updateStatus = () => {
+        statusHint.textContent = `第 ${pageNum} 批找到 ${aliveCount} 张可用立绘（${res.diagnostics.join(' · ')}）· 点图片高清鉴赏：`;
+      };
+      updateStatus();
+
+      for (const item of res.items) {
+        const card = el('div', 'cv-portrait-opt');
+        const im = document.createElement('img');
+        im.referrerPolicy = 'no-referrer';
+        im.src = item.url;
+        im.alt = item.title;
+        im.loading = 'lazy';
+        im.addEventListener('error', () => {
+          // Auto-hide broken images so user never sees blank broken-image boxes!
+          card.remove();
+          aliveCount = Math.max(0, aliveCount - 1);
+          addLog('error', '候选立绘加载失败已自动过滤', `${item.source}: ${item.url}`);
+          if (aliveCount === 0) {
+            statusHint.textContent = '本批图片均因网络或防盗链加载失败，请点「换一批」或更换图源/关键词，详情见运行日志。';
+          } else {
+            updateStatus();
+          }
+        });
+        im.addEventListener('click', () => {
+          openPortraitLightbox({
+            src: item.fullUrl || item.url,
+            caption: `${item.source} · ${item.title}`,
+            actionLabel: '选用并压缩入库',
+            onAction: () => applyBlobOrUrl(item.fullUrl || item.url, item.source)
+          });
+        });
+
+        const cap = el('div', 'cv-portrait-src', `${item.source} · ${item.title}`);
+        const acts = el('div', 'cv-portrait-acts');
+        const viewBtn = el('button', 'cv-btn cv-btn-info', '鉴赏');
+        viewBtn.type = 'button';
+        viewBtn.addEventListener('click', () => {
+          openPortraitLightbox({
+            src: item.fullUrl || item.url,
+            caption: `${item.source} · ${item.title}`,
+            actionLabel: '选用并压缩入库',
+            onAction: () => applyBlobOrUrl(item.fullUrl || item.url, item.source)
+          });
+        });
+        const useBtn = el('button', 'cv-btn cv-btn-primary', '选用');
+        useBtn.type = 'button';
+        useBtn.addEventListener('click', () => applyBlobOrUrl(item.url, item.source));
+        acts.append(viewBtn, useBtn);
+
+        card.append(im, cap, acts);
+        grid.appendChild(card);
+      }
+      nextPageBtn.disabled = false;
+      nextPageBtn.textContent = `换一批 (第${pageNum + 1}批)`;
+    } catch (_) {
+      statusHint.textContent = '抓取过程出错，请查看顶部红色报错通知或「运行日志」页。';
     } finally {
       searchBtn.disabled = false;
-      searchBtn.textContent = '直接抓取';
+    }
+  };
+
+  searchBtn.addEventListener('click', () => runSearch(1));
+  nextPageBtn.addEventListener('click', () => {
+    if (qInput.value.trim() !== lastQuery) runSearch(1);
+    else runSearch(currentPage + 1);
+  });
+  qInput.addEventListener('keydown', (ev) => {
+    if (ev.key === 'Enter') {
+      ev.preventDefault();
+      runSearch(1);
     }
   });
 
-  searchCard.append(searchRow, ratingRow, statusHint, grid);
+  searchCard.append(searchRow, srcRow, statusHint, grid);
   modal.appendChild(searchCard);
 
-  // Local upload (explicit visible button bypassing ST global input[type=file]{display:none})
+  // Local upload + clipboard paste + direct URL
   const localCard = el('div', 'cv-card');
   localCard.appendChild(el('div', '', '本地相册上传 / 粘贴截图 / 自定义链接（自动压成 WebP）'));
   const fileRow = el('div', 'cv-row');
@@ -339,7 +567,11 @@ export function openPortraitModal(record, onChanged) {
   urlBtn.type = 'button';
   urlBtn.addEventListener('click', () => {
     const u = urlInp.value.trim();
-    if (u) applyBlobOrUrl(u, '外部链接');
+    if (!u) {
+      showToast('请先输入图片直链地址', 'error');
+      return;
+    }
+    applyBlobOrUrl(u, '外部链接');
   });
   urlRow.append(urlInp, urlBtn);
   localCard.append(fileRow, urlRow, el('div', 'cv-muted', '提示：电脑端在此窗口按 Ctrl+V 可直接粘贴截图并压缩入库。'));
@@ -473,16 +705,18 @@ export function openEditorModal(initialData, { title = '', diffFrom = null, onSa
       const rb = el('button', 'cv-btn cv-btn-sm cv-btn-warn', `回滚至版本 #${idx + 1} (${ts})`);
       rb.type = 'button';
       rb.addEventListener('click', async () => {
-        const { record } = rollbackRecord(data.id, idx);
-        if (hasWorldbookWriteCapability()) {
-          const synced = await getSyncedNameSet();
-          if (synced.has(record.name)) {
-            await syncRecordToChatWorldbook(record).catch(() => {});
+        await runWithStatus(`回滚「${data.name}」至版本 #${idx + 1}`, async () => {
+          const { record } = rollbackRecord(data.id, idx);
+          if (hasWorldbookWriteCapability()) {
+            const synced = await getSyncedNameSet();
+            if (synced.has(record.name)) {
+              await syncRecordToChatWorldbook(record);
+            }
           }
-        }
-        showToast(`已将「${record.name}」回滚至历史版本 #${idx + 1}`, 'info');
-        closeSubModal();
-        if (activeRefresh) activeRefresh();
+          showToast(`已将「${record.name}」回滚至历史版本 #${idx + 1}`, 'success', { logAction: '历史版本回滚' });
+          closeSubModal();
+          if (activeRefresh) activeRefresh();
+        });
       });
       hRow.appendChild(rb);
     });
@@ -517,21 +751,24 @@ export function openEditorModal(initialData, { title = '', diffFrom = null, onSa
     saveBtn.disabled = true;
     saveBtn.textContent = '保存中...';
     try {
-      const { record, isUpdate } = upsertRecord(payload, { pushHistory: true });
-      if (syncChk.checked && hasWorldbookWriteCapability()) {
-        await syncRecordToChatWorldbook(record);
-      }
-      closeSubModal();
-      showToast(`已${isUpdate ? '更新' : '保存'}「${record.name}」${syncChk.checked ? '并同步至当前聊天绿灯世界书' : ''}`, 'success');
-      if (!isUpdate && store.autoFetchPortrait && !record.portraitMeta) {
-        tryAutoFetchPortraitForRecord(record).then((ok) => {
-          if (ok && activeRefresh) activeRefresh();
+      await runWithStatus(`保存档案「${payload.name}」`, async () => {
+        const { record, isUpdate } = upsertRecord(payload, { pushHistory: true });
+        if (syncChk.checked && hasWorldbookWriteCapability()) {
+          await syncRecordToChatWorldbook(record);
+        }
+        closeSubModal();
+        showToast(`已${isUpdate ? '更新' : '保存'}「${record.name}」${syncChk.checked ? '并同步至当前聊天绿灯世界书' : ''}`, 'success', {
+          logAction: isUpdate ? '更新角色档案' : '新建角色档案'
         });
-      }
-      if (onSaved) onSaved(record);
-      if (activeRefresh) activeRefresh();
-    } catch (err) {
-      showToast(`保存失败：${err.message || err}`, 'error');
+        if (!isUpdate && store.autoFetchPortrait && !record.portraitMeta) {
+          tryAutoFetchPortraitForRecord(record).then((ok) => {
+            if (ok && activeRefresh) activeRefresh();
+          });
+        }
+        if (onSaved) onSaved(record);
+        if (activeRefresh) activeRefresh();
+      });
+    } catch (_) {
       saveBtn.disabled = false;
       saveBtn.textContent = '保存档案';
     }
@@ -549,24 +786,23 @@ export function openEditorModal(initialData, { title = '', diffFrom = null, onSa
 // ========================
 // AI Build / Incremental Update Flow
 // ========================
-export async function triggerAiProfileFlow({ name, work = '', existing = null, rawSourceText = '', extraNote = '', template = null, silentStart = false }) {
+export async function triggerAiProfileFlow({ name, work = '', existing = null, rawSourceText = '', extraNote = '', template = null }) {
   const store = getStore();
   const tpl = template || existing?.template || store.defaultTemplate || 'nsfw_harem';
   const mode = store.archiveMode || 'review';
-
-  if (mode === 'auto' && !silentStart) {
-    showToast(`正在后台为「${name || '新角色'}」${existing ? '增量更新' : '生成'}绿灯档案...`, 'info');
-  }
+  const label = existing ? `AI增量更新「${name}」` : `AI建档「${name || '设定提炼'}」`;
 
   try {
-    const draft = await aiGenerateProfile({
-      name,
-      work,
-      template: tpl,
-      existing,
-      rawSourceText,
-      extraNote
-    });
+    const draft = await runWithStatus(label, () =>
+      aiGenerateProfile({
+        name,
+        work,
+        template: tpl,
+        existing,
+        rawSourceText,
+        extraNote
+      })
+    );
 
     if (mode === 'auto') {
       const { record, isUpdate } = upsertRecord({ ...draft, id: existing?.id }, { pushHistory: true });
@@ -575,19 +811,23 @@ export async function triggerAiProfileFlow({ name, work = '', existing = null, r
         try {
           await syncRecordToChatWorldbook(record);
           synced = true;
-        } catch (_) {}
+        } catch (e) {
+          addLog('error', `自动同步世界书失败「${record.name}」`, e.message || String(e));
+        }
       }
       if (!isUpdate && store.autoFetchPortrait && !record.portraitMeta) {
         await tryAutoFetchPortraitForRecord(record);
       }
       showToast(
         `AI 建档完成：已自动${isUpdate ? '更新' : '存入'}「${record.name}」${synced ? '并同步至当前聊天世界书' : ''}`,
-        'success'
+        'success',
+        { logAction: label }
       );
       if (activeRefresh) activeRefresh();
       return record;
     }
 
+    addLog('success', label, '草稿已生成，打开验收编辑界面');
     openEditorModal(
       { ...draft, id: existing?.id || '', history: existing?.history || [] },
       {
@@ -596,8 +836,7 @@ export async function triggerAiProfileFlow({ name, work = '', existing = null, r
       }
     );
     return null;
-  } catch (err) {
-    showToast(`AI 建档失败：${err.message || err}`, 'error');
+  } catch (_) {
     return null;
   }
 }
@@ -613,6 +852,7 @@ export function openVaultModal(initialTab = 'library') {
   let tagFilter = '__ALL__';
   let onlySynced = false;
   let batchSelectMode = false;
+  let logFilter = 'all';
   const selectedIds = new Set();
   let syncedNames = new Set();
   let scannedCandidates = [];
@@ -628,10 +868,9 @@ export function openVaultModal(initialTab = 'library') {
 
   const header = el('div', 'cv-header');
   const titleWrap = el('div', 'cv-title');
-  titleWrap.append(el('span', '', '万界角色档案库'), el('span', 'cv-badge-ver', 'v1.2 独立版'));
+  titleWrap.append(el('span', '', '万界角色档案库'), el('span', 'cv-badge-ver', 'v1.3 独立版'));
   const closeBtn = el('button', 'cv-btn cv-btn-sm', '关闭');
   closeBtn.type = 'button';
-  closeBtn.addEventListener('click', () => closeVaultModal());
   header.append(titleWrap, closeBtn);
 
   const tabsBar = el('div', 'cv-tabs');
@@ -641,13 +880,16 @@ export function openVaultModal(initialTab = 'library') {
     ['library', '主档案库'],
     ['build', '扫描与建档'],
     ['io', '导入 / 导出'],
-    ['settings', '接口与设置']
+    ['settings', '接口与设置'],
+    ['logs', '运行日志']
   ];
 
   const renderTabs = () => {
     tabsBar.textContent = '';
+    const errCount = getLogs().filter((l) => l.level === 'error').length;
     for (const [key, label] of tabDefs) {
-      const b = el('button', `cv-btn cv-btn-sm ${currentTab === key ? 'cv-btn-primary' : ''}`, label);
+      const displayLabel = key === 'logs' && errCount > 0 ? `${label} (${errCount}错)` : label;
+      const b = el('button', `cv-btn cv-btn-sm ${currentTab === key ? 'cv-btn-primary' : ''}`, displayLabel);
       b.type = 'button';
       b.addEventListener('click', () => {
         currentTab = key;
@@ -657,7 +899,7 @@ export function openVaultModal(initialTab = 'library') {
     }
   };
 
-  // --- TAB 1: LIBRARY (with Fast Batch Delete + Worldbook Sync Cleanup) ---
+  // --- TAB 1: LIBRARY ---
   const renderLibraryTab = async () => {
     const records = listRecords();
     const works = Array.from(new Set(records.map((r) => r.work || '未分类'))).sort();
@@ -728,15 +970,19 @@ export function openVaultModal(initialTab = 'library') {
     batchSyncBtn.disabled = !filtered.length || !hasWorldbookWriteCapability();
     batchSyncBtn.addEventListener('click', async () => {
       batchSyncBtn.disabled = true;
-      let ok = 0;
-      for (const r of filtered) {
-        try {
-          await syncRecordToChatWorldbook(r);
-          ok++;
-        } catch (_) {}
+      try {
+        await runWithStatus(`批量同步 ${filtered.length} 名角色到当前聊天世界书`, async () => {
+          let ok = 0;
+          for (const r of filtered) {
+            await syncRecordToChatWorldbook(r);
+            ok++;
+          }
+          showToast(`已将 ${ok} 名角色同步为当前聊天绿灯世界书条目`, 'success', { logAction: '批量同步世界书' });
+          renderAll();
+        });
+      } catch (_) {
+        batchSyncBtn.disabled = false;
       }
-      showToast(`已将 ${ok} 名角色同步为当前聊天绿灯世界书条目`, 'success');
-      renderAll();
     });
 
     const batchManageBtn = el('button', `cv-btn cv-btn-sm ${batchSelectMode ? 'cv-btn-danger' : 'cv-btn-warn'}`, batchSelectMode ? '退出批量删除' : '批量删除');
@@ -773,13 +1019,17 @@ export function openVaultModal(initialTab = 'library') {
         const targets = records.filter((r) => selectedIds.has(r.id));
         if (!targets.length) return;
         if (!window.confirm(`确认彻底删除选中的 ${targets.length} 名角色（含本地立绘，并同步清除当前聊天世界书中对应条目）？`)) return;
-        const names = targets.map((r) => r.name);
-        for (const r of targets) await deleteRecord(r.id);
-        const wbDel = await unsyncRecordsBatchFromChatWorldbook(names).catch(() => 0);
-        selectedIds.clear();
-        batchSelectMode = false;
-        showToast(`已批量删除 ${targets.length} 名角色，并同步清除聊天世界书 ${wbDel} 条对应条目`, 'info');
-        renderAll();
+        await runWithStatus(`批量删除 ${targets.length} 名角色`, async () => {
+          const names = targets.map((r) => r.name);
+          for (const r of targets) await deleteRecord(r.id);
+          const wbDel = await unsyncRecordsBatchFromChatWorldbook(names).catch(() => 0);
+          selectedIds.clear();
+          batchSelectMode = false;
+          showToast(`已批量删除 ${targets.length} 名角色，并同步清除聊天世界书 ${wbDel} 条条目`, 'success', {
+            logAction: '批量删除角色'
+          });
+          renderAll();
+        });
       });
       batchBar.append(selAllBtn, clearSelBtn, delBatchBtn);
       toolbar.appendChild(batchBar);
@@ -813,21 +1063,35 @@ export function openVaultModal(initialTab = 'library') {
       }
 
       const avatarBox = el('div', 'cv-avatar-box', rec.name.slice(0, 2));
-      avatarBox.title = '点击抓取或更换立绘';
-      avatarBox.addEventListener('click', () => openPortraitModal(rec, () => renderAll()));
+      avatarBox.title = '点击大图鉴赏或设置立绘';
+      let avatarSrc = '';
+      avatarBox.addEventListener('click', () => {
+        if (avatarSrc) {
+          openPortraitLightbox({
+            src: avatarSrc,
+            caption: `${rec.name}${rec.work ? ` · ${rec.work}` : ''}`,
+            actionLabel: '更换 / 重搜立绘',
+            onAction: () => openPortraitModal(rec, () => renderAll())
+          });
+        } else {
+          openPortraitModal(rec, () => renderAll());
+        }
+      });
+
       getPortrait(rec.id).then((p) => {
         if (p?.dataUrl) {
+          avatarSrc = p.dataUrl;
           avatarBox.textContent = '';
           const im = document.createElement('img');
           im.src = p.dataUrl;
           im.alt = rec.name;
           avatarBox.appendChild(im);
         } else if (rec.portraitMeta?.mode === 'url' && rec.portraitMeta.url) {
+          avatarSrc = rec.portraitMeta.url;
           avatarBox.textContent = '';
           const im = document.createElement('img');
           im.src = rec.portraitMeta.url;
           im.alt = rec.name;
-          im.referrerPolicy = 'no-referrer';
           avatarBox.appendChild(im);
         }
       });
@@ -859,16 +1123,17 @@ export function openVaultModal(initialTab = 'library') {
       syncBtn.addEventListener('click', async () => {
         syncBtn.disabled = true;
         try {
-          if (isSynced) {
-            await unsyncRecordFromChatWorldbook(rec.name);
-            showToast(`已将「${rec.name}」移出当前聊天世界书（主库保留）`, 'info');
-          } else {
-            await syncRecordToChatWorldbook(rec);
-            showToast(`已将「${rec.name}」同步为当前聊天绿灯条目`, 'success');
-          }
-          renderAll();
-        } catch (err) {
-          showToast(err.message || String(err), 'error');
+          await runWithStatus(`${isSynced ? '移出' : '同步'}「${rec.name}」`, async () => {
+            if (isSynced) {
+              await unsyncRecordFromChatWorldbook(rec.name);
+              showToast(`已将「${rec.name}」移出当前聊天世界书（主库保留）`, 'info', { logAction: '移出聊天世界书' });
+            } else {
+              await syncRecordToChatWorldbook(rec);
+              showToast(`已将「${rec.name}」同步为当前聊天绿灯条目`, 'success', { logAction: '同步聊天世界书' });
+            }
+            renderAll();
+          });
+        } catch (_) {
           syncBtn.disabled = false;
         }
       });
@@ -889,10 +1154,14 @@ export function openVaultModal(initialTab = 'library') {
       delBtn.type = 'button';
       delBtn.addEventListener('click', async () => {
         if (!window.confirm(`确认删除「${rec.name}」并同步清除其本地立绘和当前聊天世界书对应条目吗？`)) return;
-        await deleteRecord(rec.id);
-        const removedWb = await unsyncRecordFromChatWorldbook(rec.name).catch(() => false);
-        showToast(`已删除「${rec.name}」${removedWb ? '并同步删除聊天世界书对应条目' : ''}`, 'info');
-        renderAll();
+        await runWithStatus(`删除角色「${rec.name}」`, async () => {
+          await deleteRecord(rec.id);
+          const removedWb = await unsyncRecordFromChatWorldbook(rec.name).catch(() => false);
+          showToast(`已删除「${rec.name}」${removedWb ? '并同步删除聊天世界书对应条目' : ''}`, 'info', {
+            logAction: '删除角色档案'
+          });
+          renderAll();
+        });
       });
 
       acts.append(syncBtn, aiUpdBtn, picBtn, editBtn, delBtn);
@@ -937,7 +1206,6 @@ export function openVaultModal(initialTab = 'library') {
     scanBtn.type = 'button';
     const localOnlyBtn = el('button', 'cv-btn cv-btn-info cv-btn-sm', '0 Token 快速提取');
     localOnlyBtn.type = 'button';
-    localOnlyBtn.title = '从结构化标签（如唤灵图鉴名册）零消耗瞬间提取全角色名单';
 
     rangeRow.append(
       el('span', 'cv-muted', '起始楼：'),
@@ -997,26 +1265,30 @@ export function openVaultModal(initialTab = 'library') {
       progBar.style.width = '20%';
       progText.textContent = useAi ? '准备分片扫描聊天记录...' : '正在本地快速提取结构化角色名单...';
       try {
-        const existingNames = listRecords().map((r) => r.name);
-        const s = parseInt(startInp.value, 10) || 0;
-        const e = parseInt(endInp.value, 10);
-        const found = await scanChatCharactersInRange({
-          existingNames,
-          startFloor: s,
-          endFloor: Number.isFinite(e) ? e : lastIdx,
-          chunkSize: 15,
-          useAi,
-          onProgress: (msg) => {
-            progText.textContent = msg;
-          }
+        const found = await runWithStatus(useAi ? '分片扫描聊天角色' : '本地0Token提取角色', async () => {
+          const existingNames = listRecords().map((r) => r.name);
+          const s = parseInt(startInp.value, 10) || 0;
+          const e = parseInt(endInp.value, 10);
+          return scanChatCharactersInRange({
+            existingNames,
+            startFloor: s,
+            endFloor: Number.isFinite(e) ? e : lastIdx,
+            chunkSize: 15,
+            useAi,
+            onProgress: (msg) => {
+              progText.textContent = msg;
+            }
+          });
         });
         scannedCandidates = found.map((x) => ({ ...x, selected: true }));
         progBar.style.width = '100%';
         progText.textContent = found.length ? `扫描完成，共发现 ${found.length} 名尚未入库的新角色！` : '该楼层区间未发现尚未建档的新角色。';
-        if (!found.length) showToast('该楼层区间未发现新角色', 'info');
+        showToast(found.length ? `扫描发现 ${found.length} 名新角色` : '该楼层区间未发现新角色', found.length ? 'success' : 'info', {
+          logAction: '扫描聊天角色'
+        });
         renderCandidates();
-      } catch (err) {
-        showToast(`扫描失败：${err.message || err}`, 'error');
+      } catch (_) {
+        progText.textContent = '扫描失败，详见报错通知或运行日志。';
       } finally {
         scanBtn.disabled = false;
         localOnlyBtn.disabled = false;
@@ -1034,7 +1306,13 @@ export function openVaultModal(initialTab = 'library') {
       batchStopBtn.style.display = 'inline-flex';
       progWrap.style.display = 'block';
 
+      const dismiss = showToast(`⏳ 开始批量串行建档，共 ${targets.length} 名角色...`, 'pending', {
+        duration: 0,
+        logAction: '批量建档开始'
+      });
+
       let done = 0;
+      let failed = 0;
       for (let i = 0; i < targets.length; i++) {
         if (batchAbort.signal.aborted) break;
         const t = targets[i];
@@ -1054,25 +1332,32 @@ export function openVaultModal(initialTab = 'library') {
           if (store.autoFetchPortrait) {
             await tryAutoFetchPortraitForRecord(record);
           }
+          addLog('success', `批量建档成功「${record.name}」`);
           done++;
         } catch (err) {
           if (batchAbort.signal.aborted) break;
-          showToast(`「${t.name}」建档失败：${err.message || err}`, 'error');
+          failed++;
+          const reason = err?.message || String(err);
+          addLog('error', `批量建档失败「${t.name}」`, reason);
+          showToast(`❌ 「${t.name}」建档失败：${reason}`, 'error');
         }
       }
 
+      dismiss();
       progBar.style.width = '100%';
-      progText.textContent = `批量建档结束：成功入库 ${done}/${targets.length} 名角色。`;
+      progText.textContent = `批量建档结束：成功 ${done} 人，失败 ${failed} 人。`;
       batchStopBtn.style.display = 'none';
       batchGoBtn.disabled = false;
       scannedCandidates = [];
-      showToast(`批量建档完成，共入库 ${done} 名角色`, 'success');
+      showToast(`批量建档完成：成功 ${done} 人${failed ? `，失败 ${failed} 人（详见运行日志）` : ''}`, failed ? 'info' : 'success', {
+        logAction: '批量建档完成'
+      });
       renderAll();
     });
 
     batchStopBtn.addEventListener('click', () => {
       if (batchAbort) batchAbort.abort();
-      showToast('已请求取消后续排队建档', 'info');
+      showToast('已请求取消后续排队建档', 'info', { logAction: '取消批量建档' });
     });
 
     scanCard.append(rangeRow, candList, progWrap, batchRow);
@@ -1128,7 +1413,7 @@ export function openVaultModal(initialTab = 'library') {
     body.appendChild(pasteCard);
   };
 
-  // --- TAB 3: IMPORT / EXPORT (Explicit Visible Import Button!) ---
+  // --- TAB 3: IMPORT / EXPORT ---
   const renderIoTab = () => {
     const records = listRecords();
     const works = Array.from(new Set(records.map((r) => r.work || '未分类'))).sort();
@@ -1139,22 +1424,22 @@ export function openVaultModal(initialTab = 'library') {
     const cleanBtn = el('button', 'cv-btn cv-btn-sm cv-btn-warn', '清理孤立无用立绘');
     cleanBtn.type = 'button';
     cleanBtn.addEventListener('click', async () => {
-      const n = await cleanupOrphanPortraits();
-      showToast(`已清理 ${n} 张未引用的缓存立绘`, 'info');
-      updateStats();
+      await runWithStatus('清理孤立无用立绘', async () => {
+        const n = await cleanupOrphanPortraits();
+        showToast(`已清理 ${n} 张未引用的缓存立绘`, 'info', { logAction: '清理孤立立绘' });
+        updateStats();
+      });
     });
     const clearWbBtn = el('button', 'cv-btn cv-btn-sm cv-btn-danger', '清空本聊全部插件绿灯条目');
     clearWbBtn.type = 'button';
     clearWbBtn.disabled = !hasWorldbookWriteCapability();
     clearWbBtn.addEventListener('click', async () => {
       if (!window.confirm('确认清空当前聊天世界书中所有由本插件写入的角色绿灯条目？（主档案库仍保留，不影响原卡条目）')) return;
-      try {
+      await runWithStatus('清空本聊插件绿灯条目', async () => {
         const cnt = await clearAllVaultEntriesFromChatWorldbook(records.map((r) => r.name));
-        showToast(`已从当前聊天世界书清空 ${cnt} 条插件建档条目`, 'info');
+        showToast(`已从当前聊天世界书清空 ${cnt} 条插件建档条目`, 'info', { logAction: '清空聊天世界书条目' });
         renderAll();
-      } catch (err) {
-        showToast(err.message || String(err), 'error');
-      }
+      });
     });
     maintRow.append(cleanBtn, clearWbBtn);
 
@@ -1185,10 +1470,12 @@ export function openVaultModal(initialTab = 'library') {
     const expJsonBtn = el('button', 'cv-btn cv-btn-primary cv-btn-sm', '导出档案库备份 (.json)');
     expJsonBtn.type = 'button';
     expJsonBtn.addEventListener('click', async () => {
-      const payload = await exportVaultPayload({ workFilter: expWorkSel.value, includePortraits: incPicChk.checked });
-      const dateStr = new Date().toISOString().slice(0, 10);
-      downloadJson(payload, `character-vault-backup-${dateStr}.json`);
-      showToast(`已导出 ${payload.count} 份角色档案（不含 API Key）`, 'success');
+      await runWithStatus('导出档案库备份 JSON', async () => {
+        const payload = await exportVaultPayload({ workFilter: expWorkSel.value, includePortraits: incPicChk.checked });
+        const dateStr = new Date().toISOString().slice(0, 10);
+        downloadJson(payload, `character-vault-backup-${dateStr}.json`);
+        showToast(`已导出 ${payload.count} 份角色档案（不含 API Key）`, 'success', { logAction: '导出JSON备份' });
+      });
     });
 
     const expWbBtn = el('button', 'cv-btn cv-btn-success cv-btn-sm', '导出标准 SillyTavern 世界书 (.json)');
@@ -1198,14 +1485,13 @@ export function openVaultModal(initialTab = 'library') {
       const wb = exportStandardWorldbookJson(target);
       const dateStr = new Date().toISOString().slice(0, 10);
       downloadJson(wb, `character-vault-worldbook-${dateStr}.json`);
-      showToast(`已导出含 ${target.length} 条绿灯角色的标准世界书 JSON`, 'success');
+      showToast(`已导出含 ${target.length} 条绿灯角色的标准世界书 JSON`, 'success', { logAction: '导出标准世界书' });
     });
 
     expBtns.append(expJsonBtn, expWbBtn);
     expCard.append(expRow, expBtns);
     body.appendChild(expCard);
 
-    // Import Card with explicit visible button (bypasses ST global input[type=file]{display:none})
     const impCard = el('div', 'cv-card');
     impCard.appendChild(el('div', '', '导入备份 JSON（冲突预览 · 仅补充或覆盖可选）'));
 
@@ -1239,21 +1525,27 @@ export function openVaultModal(initialTab = 'library') {
         const conflictNames = importAnalysis.conflicts.map((c) => c.incoming.name).slice(0, 8).join('、');
         impPreview.textContent = `已加载「${f.name}」：共 ${importAnalysis.total} 人 ｜ 新增 ${importAnalysis.fresh.length} 人 ｜ 同名冲突 ${importAnalysis.conflicts.length} 人${conflictNames ? `（${conflictNames}${importAnalysis.conflicts.length > 8 ? ' 等' : ''}）` : ''}`;
         impBtns.style.display = 'flex';
+        addLog('info', '读取导入备份文件', `${f.name} (${importAnalysis.total}人)`);
       } catch (err) {
         importAnalysis = null;
         impPreview.textContent = `读取失败：${err.message || err}`;
         impBtns.style.display = 'none';
+        showToast(`读取备份失败：${err.message || err}`, 'error', { logAction: '读取备份失败' });
       }
     });
 
     const doImport = async (strategy) => {
       if (!importAnalysis) return;
-      const res = await applyImportPayload(importAnalysis, strategy);
-      importAnalysis = null;
-      impBtns.style.display = 'none';
-      fileInp.value = '';
-      showToast(`导入完成：新增 ${res.added} 人，覆盖 ${res.overwritten} 人，跳过 ${res.skipped} 人`, 'success');
-      renderAll();
+      await runWithStatus('导入角色档案备份', async () => {
+        const res = await applyImportPayload(importAnalysis, strategy);
+        importAnalysis = null;
+        impBtns.style.display = 'none';
+        fileInp.value = '';
+        showToast(`导入完成：新增 ${res.added} 人，覆盖 ${res.overwritten} 人，跳过 ${res.skipped} 人`, 'success', {
+          logAction: '导入备份完成'
+        });
+        renderAll();
+      });
     };
     skipBtn.addEventListener('click', () => doImport('skip'));
     overBtn.addEventListener('click', () => doImport('overwrite'));
@@ -1302,20 +1594,17 @@ export function openVaultModal(initialTab = 'library') {
 
     fetchModelsBtn.addEventListener('click', async () => {
       fetchModelsBtn.disabled = true;
-      fetchModelsBtn.textContent = '拉取中...';
       try {
-        const models = await fetchCustomModels({ baseUrl: urlInp.value.trim(), apiKey: keyInp.value.trim() });
-        modelListSel.textContent = '';
-        modelListSel.appendChild(new Option(`已拉取 ${models.length} 个模型，点击填入`, ''));
-        for (const m of models) modelListSel.appendChild(new Option(m, m));
-        modelListSel.style.display = 'block';
-        showToast(`成功拉取 ${models.length} 个模型`, 'success');
-      } catch (err) {
-        showToast(`拉取失败：${err.message || err}`, 'error');
-      } finally {
-        fetchModelsBtn.disabled = false;
-        fetchModelsBtn.textContent = '拉取模型列表';
-      }
+        await runWithStatus('拉取自定义接口模型列表', async () => {
+          const models = await fetchCustomModels({ baseUrl: urlInp.value.trim(), apiKey: keyInp.value.trim() });
+          modelListSel.textContent = '';
+          modelListSel.appendChild(new Option(`已拉取 ${models.length} 个模型，点击填入`, ''));
+          for (const m of models) modelListSel.appendChild(new Option(m, m));
+          modelListSel.style.display = 'block';
+          showToast(`成功拉取 ${models.length} 个模型`, 'success', { logAction: '拉取模型列表' });
+        });
+      } catch (_) {}
+      fetchModelsBtn.disabled = false;
     });
 
     const numRow = el('div', 'cv-row');
@@ -1348,7 +1637,7 @@ export function openVaultModal(initialTab = 'library') {
     body.appendChild(apiCard);
 
     const prefCard = el('div', 'cv-card');
-    prefCard.appendChild(el('div', '', '建档模式、立绘压缩与自动化偏好'));
+    prefCard.appendChild(el('div', '', '建档模式、立绘压缩与偏好设置'));
 
     const modeSel = el('select', 'cv-select');
     modeSel.appendChild(new Option('验收预览模式（AI 生成完不弹通知，直接打开可修改界面）', 'review'));
@@ -1366,11 +1655,6 @@ export function openVaultModal(initialTab = 'library') {
     sideSel.appendChild(new Option('高清 480px（约 30～55 KB/张）', '480'));
     sideSel.value = String(store.portraitMaxSide || 360);
 
-    const ratingSel = el('select', 'cv-select');
-    ratingSel.appendChild(new Option('全年龄 + 微涩（推荐，画师精选立绘）', 'safe'));
-    ratingSel.appendChild(new Option('不限分级（含 R18 涩图）', 'all'));
-    ratingSel.value = store.portraitRating || 'safe';
-
     const serperInp = el('input', 'cv-input');
     serperInp.type = 'password';
     serperInp.placeholder = '选填：Serper.dev Key（填了可解锁全网 Google 搜图，导出备份绝不导出）';
@@ -1386,7 +1670,7 @@ export function openVaultModal(initialTab = 'library') {
       return { w, c };
     };
 
-    const tAutoPic = makeToggle('新建档案时自动无 AI 直抓高赞立绘（Danbooru/萌娘百科）并压缩保存', store.autoFetchPortrait);
+    const tAutoPic = makeToggle('新建档案时自动无 AI 直抓立绘（萌娘百科/Fandom/Bangumi/AniList）并压缩保存', store.autoFetchPortrait);
     const tAutoSync = makeToggle('聊天中提到主档案库已有角色时，自动同步为当前聊天绿灯条目', store.autoSyncOnMention);
     const tFab = makeToggle('在右下角显示悬浮快捷球（关闭后仍可从魔杖菜单打开）', store.showFloatingButton);
 
@@ -1397,11 +1681,9 @@ export function openVaultModal(initialTab = 'library') {
     const pf3 = el('label', 'cv-field');
     pf3.append(el('span', '', '立绘压缩最大边长（WebP 轻量化）'), sideSel);
     const pf4 = el('label', 'cv-field');
-    pf4.append(el('span', '', 'Danbooru 默认立绘分级'), ratingSel);
-    const pf5 = el('label', 'cv-field');
-    pf5.append(el('span', '', 'Serper.dev Google 搜图 Key（选填，专攻真人影视/极冷门角色）'), serperInp);
+    pf4.append(el('span', '', 'Serper.dev Google 搜图 Key（选填，专攻真人影视/极冷门角色）'), serperInp);
 
-    prefCard.append(pf1, pf2, pf3, pf4, pf5, tAutoPic.w, tAutoSync.w, tFab.w);
+    prefCard.append(pf1, pf2, pf3, pf4, tAutoPic.w, tAutoSync.w, tFab.w);
     body.appendChild(prefCard);
 
     const actRow = el('div', 'cv-row');
@@ -1421,7 +1703,6 @@ export function openVaultModal(initialTab = 'library') {
       s.archiveMode = modeSel.value;
       s.defaultTemplate = tplSel.value;
       s.portraitMaxSide = parseInt(sideSel.value, 10) || 360;
-      s.portraitRating = ratingSel.value;
       s.serperApiKey = serperInp.value.trim();
       s.autoFetchPortrait = tAutoPic.c.checked;
       s.autoSyncOnMention = tAutoSync.c.checked;
@@ -1433,26 +1714,84 @@ export function openVaultModal(initialTab = 'library') {
 
     saveCfgBtn.addEventListener('click', () => {
       applySettings();
-      showToast('配置已保存', 'success');
+      showToast('配置已保存', 'success', { logAction: '保存设置' });
     });
 
     testBtn.addEventListener('click', async () => {
       applySettings();
       testBtn.disabled = true;
-      testBtn.textContent = '测试中...';
       try {
-        const res = await testApiConnection();
-        showToast(`接口连通正常：${res?.msg || 'OK'}`, 'success');
-      } catch (err) {
-        showToast(`连通失败：${err.message || err}`, 'error');
-      } finally {
-        testBtn.disabled = false;
-        testBtn.textContent = '测试接口连通性';
-      }
+        await runWithStatus('测试 AI 接口连通性', async () => {
+          const res = await testApiConnection();
+          showToast(`接口连通正常：${res?.msg || 'OK'}`, 'success', { logAction: '测试接口连通' });
+        });
+      } catch (_) {}
+      testBtn.disabled = false;
     });
 
     actRow.append(saveCfgBtn, testBtn);
     body.appendChild(actRow);
+  };
+
+  // --- TAB 5: LIVE RUNTIME LOGS ---
+  const renderLogsTab = () => {
+    const allLogs = getLogs();
+    const filtered = logFilter === 'error' ? allLogs.filter((l) => l.level === 'error') : allLogs;
+
+    const topCard = el('div', 'cv-card');
+    const row = el('div', 'cv-row');
+    const fAllBtn = el('button', `cv-btn cv-btn-sm ${logFilter === 'all' ? 'cv-btn-primary' : ''}`, `全部 (${allLogs.length})`);
+    fAllBtn.type = 'button';
+    fAllBtn.addEventListener('click', () => {
+      logFilter = 'all';
+      renderBodyOnly();
+    });
+    const errCnt = allLogs.filter((l) => l.level === 'error').length;
+    const fErrBtn = el('button', `cv-btn cv-btn-sm ${logFilter === 'error' ? 'cv-btn-danger' : ''}`, `仅看错误 (${errCnt})`);
+    fErrBtn.type = 'button';
+    fErrBtn.addEventListener('click', () => {
+      logFilter = 'error';
+      renderBodyOnly();
+    });
+    const copyBtn = el('button', 'cv-btn cv-btn-sm cv-btn-info', '复制日志');
+    copyBtn.type = 'button';
+    copyBtn.addEventListener('click', async () => {
+      try {
+        await navigator.clipboard.writeText(formatLogsText() || '暂无日志');
+        showToast('已复制全部运行日志到剪贴板', 'success');
+      } catch (err) {
+        showToast(`复制失败：${err.message || err}`, 'error');
+      }
+    });
+    const clrBtn = el('button', 'cv-btn cv-btn-sm cv-btn-warn', '清空日志');
+    clrBtn.type = 'button';
+    clrBtn.addEventListener('click', () => {
+      clearLogs();
+      renderAll();
+    });
+    row.append(fAllBtn, fErrBtn, copyBtn, clrBtn);
+    topCard.append(el('div', '', '运行日志（自动记录所有建档、同步、立绘抓取进度与报错原因）'), row);
+    body.appendChild(topCard);
+
+    if (!filtered.length) {
+      const empty = el('div', 'cv-card');
+      empty.appendChild(el('div', 'cv-muted', logFilter === 'error' ? '太棒了，当前没有报错记录！' : '暂无运行日志，执行任意操作后会自动记录在此。'));
+      body.appendChild(empty);
+      return;
+    }
+
+    const list = el('div', 'cv-log-list');
+    const tagMap = { pending: '进行中', success: '成功', error: '错误', info: '信息' };
+    for (const item of filtered) {
+      const div = el('div', `cv-log-item cv-log-${item.level}`);
+      const headLine = el('div', '');
+      headLine.style.cssText = 'display:flex;justify-content:space-between;gap:6px;font-weight:700;margin-bottom:2px;';
+      headLine.append(el('span', '', `[${tagMap[item.level] || item.level}] ${item.action}`), el('span', 'cv-muted', item.time));
+      div.appendChild(headLine);
+      if (item.detail) div.appendChild(el('div', 'cv-muted', item.detail));
+      list.appendChild(div);
+    }
+    body.appendChild(list);
   };
 
   const renderBodyOnly = () => {
@@ -1460,7 +1799,8 @@ export function openVaultModal(initialTab = 'library') {
     if (currentTab === 'library') renderLibraryTab();
     else if (currentTab === 'build') renderBuildTab();
     else if (currentTab === 'io') renderIoTab();
-    else renderSettingsTab();
+    else if (currentTab === 'settings') renderSettingsTab();
+    else renderLogsTab();
   };
 
   const renderAll = async () => {
@@ -1471,17 +1811,29 @@ export function openVaultModal(initialTab = 'library') {
 
   activeRefresh = renderAll;
 
+  const unsubLogs = subscribeLogs(() => {
+    if (document.getElementById(OVERLAY_ID)) {
+      renderTabs();
+      if (currentTab === 'logs') renderBodyOnly();
+    }
+  });
+
+  const closeAll = () => {
+    unsubLogs();
+    document.removeEventListener('keydown', onEsc);
+    closeVaultModal();
+  };
+
+  closeBtn.addEventListener('click', closeAll);
   overlay.addEventListener('click', (ev) => {
-    if (ev.target === overlay) closeVaultModal();
+    if (ev.target === overlay) closeAll();
   });
 
   const onEsc = (ev) => {
     if (ev.key === 'Escape') {
-      if (document.getElementById(SUB_OVERLAY_ID)) closeSubModal();
-      else {
-        closeVaultModal();
-        document.removeEventListener('keydown', onEsc);
-      }
+      if (document.getElementById(LIGHTBOX_ID)) closeLightbox();
+      else if (document.getElementById(SUB_OVERLAY_ID)) closeSubModal();
+      else closeAll();
     }
   };
   document.addEventListener('keydown', onEsc);

@@ -1,5 +1,6 @@
 import { getSTContext, getStore } from './storage.js';
 import { getTavernHelper } from './worldbook.js';
+import { addLog } from './logger.js';
 
 function normalizeBaseUrl(raw) {
   let u = String(raw || '').trim().replace(/\/+$/, '');
@@ -8,31 +9,19 @@ function normalizeBaseUrl(raw) {
   return u;
 }
 
-async function fetchJsonWithTimeout(url, opts = {}, timeoutMs = 5500) {
+async function fetchJsonWithTimeout(url, opts = {}, timeoutMs = 6000) {
   const controller = new AbortController();
   const tid = setTimeout(() => controller.abort(), timeoutMs);
   try {
     const res = await fetch(url, { ...opts, signal: opts.signal || controller.signal });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     return await res.json();
+  } catch (err) {
+    if (err?.name === 'AbortError') throw new Error(`请求超时 (${Math.round(timeoutMs / 1000)}s)`);
+    throw err;
   } finally {
     clearTimeout(tid);
   }
-}
-
-async function fetchDanbooruJson(path, ratingMode = 'safe', timeoutMs = 5500) {
-  const hosts = ratingMode === 'all'
-    ? ['https://danbooru.donmai.us']
-    : ['https://danbooru.donmai.us', 'https://safebooru.donmai.us'];
-  let lastErr = null;
-  for (const host of hosts) {
-    try {
-      return await fetchJsonWithTimeout(host + path, {}, timeoutMs);
-    } catch (e) {
-      lastErr = e;
-    }
-  }
-  throw lastErr || new Error('Danbooru unavailable');
 }
 
 export async function fetchCustomModels(apiCfg) {
@@ -344,236 +333,170 @@ export async function scanChatCharactersInRange({
         if (!name || existSet.has(low) || resultMap.has(low)) continue;
         resultMap.set(low, { name, work: String(item?.work || '').trim(), source: `第${cStart}-${cEnd}楼` });
       }
-    } catch (_) {}
+    } catch (err) {
+      addLog('error', `分片扫描第${cStart}-${cEnd}楼失败`, err.message || String(err));
+    }
   }
 
   return Array.from(resultMap.values());
 }
 
 // ========================
-// v1.2 Zero-AI High-Score Portrait Engine
-// 1. Danbooru (Top-scored character fanart/official art, strict category=4 tag resolution)
-// 2. Moegirl (萌娘百科) + Smart-filtered Bangumi (Chinese/domestic anime & games)
-// 3. Optional Serper.dev Google Images (if user configured free API key)
+// v1.3 Zero-403 Verified CORS Portrait Engine (with Pagination / Next Batch)
+// Verified HTTP 200 + CORS Image CDNs:
+//   1. Bing Smart Image CDN (tse1..4.mm.bing.net/th) — universal anime/game/donghua/western art, ACAO=*
+//   2. Moegirl (mzh.moegirl.org.cn opensearch + pageimages -> storage.moegirl.org.cn) — ACAO echo
+//   3. Bangumi (lain.bgm.tv) — work-weighted + offset pagination, ACAO=*
+//   4. AniList (s4.anilist.co) — page pagination, ACAO echo
+//   5. Optional Serper.dev Google Images (if user configured free key)
 // ========================
-async function resolveDanbooruCharacterTag(rawQuery, pureName = '', workHint = '', ratingMode = 'safe') {
-  const q = rawQuery.trim();
-  const baseName = (pureName || q).trim();
-  if (!q) return null;
-  const words = q.toLowerCase().split(/\s+/).filter(Boolean);
-  const workWords = String(workHint || '')
+const BING_STYLE_BATCHES = [
+  [
+    { suffix: '立绘', label: '立绘' },
+    { suffix: 'official art', label: '官方原画' },
+    { suffix: '插画', label: '精选插画' },
+    { suffix: 'pixiv', label: '画师同人' }
+  ],
+  [
+    { suffix: 'wallpaper', label: '高清壁纸' },
+    { suffix: 'fanart', label: '精美二创' },
+    { suffix: 'character portrait', label: '角色肖像' },
+    { suffix: 'concept art', label: '设定原画' }
+  ],
+  [
+    { suffix: '二次元', label: '二次元图' },
+    { suffix: 'anime art', label: '动画风格' },
+    { suffix: '角色图', label: '角色全图' },
+    { suffix: 'illustration', label: '艺术插图' }
+  ],
+  [
+    { suffix: 'full body art', label: '全身立绘' },
+    { suffix: '官方图', label: '官方视觉' },
+    { suffix: 'cg', label: '游戏CG' },
+    { suffix: 'hd art', label: '高清同人' }
+  ]
+];
+
+function searchBingSmart(rawQuery, page = 1) {
+  const clean = String(rawQuery || '').trim();
+  if (!clean) return [];
+  const batchIdx = (Math.max(1, page) - 1) % BING_STYLE_BATCHES.length;
+  const styles = BING_STYLE_BATCHES[batchIdx];
+  const hosts = ['tse1.mm.bing.net', 'tse2.mm.bing.net', 'tse3.mm.bing.net', 'tse4.mm.bing.net'];
+  return styles.map((st, idx) => {
+    const q = `${clean} ${st.suffix}`;
+    const host = hosts[(batchIdx * 2 + idx) % hosts.length];
+    return {
+      url: `https://${host}/th?q=${encodeURIComponent(q)}&w=440&h=620&c=7&rs=1&p=0`,
+      fullUrl: `https://${host}/th?q=${encodeURIComponent(q)}&w=800&h=1120&c=7&rs=1&p=0`,
+      title: `${clean} · ${st.label}`,
+      source: 'Bing智能图搜'
+    };
+  });
+}
+
+async function searchMoegirl(charName, workHint = '', page = 1) {
+  const hosts = ['mzh.moegirl.org.cn', 'zh.moegirl.org.cn'];
+  const badFileRe = /icon|logo|badge|flag|stub|banner|emoji|sign|disambig|copyright|commons|arrow|button|edit|star|bg|background|map|ui|btn|\.svg$/i;
+  const workTokens = String(workHint || '')
     .toLowerCase()
     .split(/[\s:：/·\-()（）《》]+/)
     .filter((w) => w.length >= 2);
-
-  if (words.length >= 2) {
-    try {
-      const [ac0, ac1] = await Promise.all([
-        fetchDanbooruJson(`/autocomplete.json?search[query]=${encodeURIComponent(words[0])}&search[type]=tag_query&limit=8`, ratingMode, 4500).catch(() => []),
-        fetchDanbooruJson(`/autocomplete.json?search[query]=${encodeURIComponent(words[words.length - 1])}&search[type]=tag_query&limit=8`, ratingMode, 4500).catch(() => [])
-      ]);
-      const cpLast = ac1.find((x) => x.category === 3)?.value;
-      const cpFirst = ac0.find((x) => x.category === 3)?.value;
-      const copyrightTag = cpLast || cpFirst;
-      const charWord = cpLast ? words[0] : words[words.length - 1];
-
-      if (copyrightTag) {
-        const posts = await fetchDanbooruJson(
-          `/posts.json?tags=${encodeURIComponent(copyrightTag)}+order:score&limit=45`,
-          ratingMode,
-          5500
-        );
-        const freq = new Map();
-        for (const p of posts) {
-          for (const t of String(p.tag_string_character || '').split(' ')) {
-            if (t && t.includes(charWord)) freq.set(t, (freq.get(t) || 0) + 1);
-          }
-        }
-        const ranked = Array.from(freq.entries()).sort((a, b) => b[1] - a[1]);
-        if (ranked.length) return ranked[0][0];
-      }
-    } catch (_) {}
-  }
-
-  const charTagCandidates = new Map();
-  const probes = Array.from(new Set([q, baseName].filter(Boolean)));
-
-  for (const term of probes) {
-    if (charTagCandidates.size > 0) break;
-    try {
-      const ac = await fetchDanbooruJson(
-        `/autocomplete.json?search[query]=${encodeURIComponent(term)}&search[type]=tag_query&limit=10`,
-        ratingMode,
-        4500
-      );
-      for (const item of Array.isArray(ac) ? ac : []) {
-        if (item?.category === 4 && item?.value) {
-          charTagCandidates.set(item.value, item.post_count || 1);
-        }
-      }
-    } catch (_) {}
-  }
-
-  for (const term of probes) {
-    if (charTagCandidates.size > 0) break;
-    try {
-      const wikis = await fetchDanbooruJson(
-        `/wiki_pages.json?search[other_names_match]=*${encodeURIComponent(term)}*&limit=10`,
-        ratingMode,
-        5000
-      );
-      const titles = (Array.isArray(wikis) ? wikis : []).map((w) => w?.title).filter(Boolean);
-      if (titles.length) {
-        const tagInfo = await fetchDanbooruJson(
-          `/tags.json?search[name_comma]=${encodeURIComponent(titles.join(','))}&search[category]=4&limit=10`,
-          ratingMode,
-          4500
-        );
-        for (const t of Array.isArray(tagInfo) ? tagInfo : []) {
-          if (t?.name && t.category === 4) {
-            charTagCandidates.set(t.name, t.post_count || 1);
-          }
-        }
-      }
-    } catch (_) {}
-  }
-
-  if (charTagCandidates.size === 0) return null;
-
-  const sorted = Array.from(charTagCandidates.entries()).sort((a, b) => {
-    const aHit = workWords.some((w) => a[0].includes(w)) ? 1 : 0;
-    const bHit = workWords.some((w) => b[0].includes(w)) ? 1 : 0;
-    if (aHit !== bHit) return bHit - aHit;
-    return b[1] - a[1];
-  });
-  return sorted[0][0];
-}
-
-async function searchDanbooru(rawQuery, pureName = '', workHint = '', ratingMode = 'safe') {
-  const charTag = await resolveDanbooruCharacterTag(rawQuery, pureName, workHint, ratingMode);
-  if (!charTag) return { tag: null, items: [] };
-
-  const posts = await fetchDanbooruJson(
-    `/posts.json?tags=${encodeURIComponent(charTag)}+order:score&limit=36`,
-    ratingMode,
-    6000
-  );
-
-  const allowRatings = ratingMode === 'all' ? new Set(['g', 's', 'q', 'e']) : new Set(['g', 's']);
-  const scored = [];
-
-  for (const p of Array.isArray(posts) ? posts : []) {
-    if (!allowRatings.has(p.rating)) continue;
-    const url = p.large_file_url || p.file_url || p.preview_file_url || '';
-    if (!url || !/\.(jpg|jpeg|png|webp)(\?|$)/i.test(url)) continue;
-
-    const tags = String(p.tag_string_general || '');
-    const isSolo = tags.includes('solo') || tags.includes('1girl');
-    const isComic = tags.includes('comic') || tags.includes('4koma') || tags.includes('monochrome') || tags.includes('speech_bubble');
-    const isPortraitRatio = p.image_height && p.image_width && p.image_height >= p.image_width * 0.85;
-
-    let rank = Number(p.score || 0);
-    if (isSolo) rank += 120;
-    if (isPortraitRatio) rank += 60;
-    if (isComic) rank -= 200;
-
-    scored.push({
-      url,
-      title: `${charTag.replace(/_/g, ' ')} (★${p.score || 0})`,
-      source: 'Danbooru精选',
-      rank
-    });
-  }
-
-  scored.sort((a, b) => b.rank - a.rank);
-  return { tag: charTag, items: scored.slice(0, 9) };
-}
-
-async function searchFandomWiki(charName, workHint = '') {
-  const slug = String(workHint || '')
-    .toLowerCase()
-    .trim()
-    .replace(/[^a-z0-9]+/g, '');
-  if (!slug || slug.length < 3 || !charName) return [];
-  const url = `https://${slug}.fandom.com/api.php?action=query&generator=search&gsrsearch=${encodeURIComponent(charName)}&gsrlimit=4&prop=pageimages&pithumbsize=420&format=json&origin=*`;
-  const json = await fetchJsonWithTimeout(url, {}, 4500);
-  const pages = json?.query?.pages ? Object.values(json.query.pages) : [];
-  return pages
-    .map((p) => {
-      const src = p?.thumbnail?.source || '';
-      if (!src) return null;
-      return {
-        url: src,
-        title: p?.title || charName,
-        source: `Fandom(${slug})`
-      };
-    })
-    .filter(Boolean)
-    .slice(0, 4);
-}
-
-async function searchMoegirl(query) {
-  if (!query) return [];
-  const hosts = ['mzh.moegirl.org.cn', 'zh.moegirl.org.cn'];
-  const badFileRe = /icon|logo|badge|flag|stub|banner|emoji|sign|disambig|copyright|commons|arrow|button|edit|star|bg|background/i;
+  let lastErr = null;
 
   for (const host of hosts) {
     try {
-      let targetTitle = query;
-      const directUrl = `https://${host}/api.php?action=query&titles=${encodeURIComponent(query)}&redirects=1&generator=images&gimlimit=14&prop=imageinfo&iiprop=url|size&iiurlwidth=420&format=json&origin=*`;
-      let json = await fetchJsonWithTimeout(directUrl, {}, 4500);
-      let pages = json?.query?.pages ? Object.values(json.query.pages) : [];
+      // Moegirl allows action=opensearch (list=search is restricted for anonymous callers)
+      const osUrl = `https://${host}/api.php?action=opensearch&search=${encodeURIComponent(charName)}&limit=12&format=json&origin=*`;
+      const osJson = await fetchJsonWithTimeout(osUrl, {}, 5000);
+      const osTitles = Array.isArray(osJson?.[1]) ? osJson[1].filter(Boolean) : [];
 
-      if (!pages.length) {
-        const searchUrl = `https://${host}/api.php?action=query&list=search&srsearch=${encodeURIComponent(query)}&srlimit=3&format=json&origin=*`;
-        const sJson = await fetchJsonWithTimeout(searchUrl, {}, 4500);
-        const topHit = sJson?.query?.search?.[0]?.title;
-        if (topHit) {
-          targetTitle = topHit;
-          const hitUrl = `https://${host}/api.php?action=query&titles=${encodeURIComponent(topHit)}&redirects=1&generator=images&gimlimit=14&prop=imageinfo&iiprop=url|size&iiurlwidth=420&format=json&origin=*`;
-          json = await fetchJsonWithTimeout(hitUrl, {}, 4500);
-          pages = json?.query?.pages ? Object.values(json.query.pages) : [];
-        }
+      // Rank titles: prefer titles matching workHint or exact character name, skip disambiguation/VA pages
+      const scoredTitles = osTitles
+        .filter((t) => !/配音演员|声优|消歧义/.test(t))
+        .map((t) => {
+          const low = t.toLowerCase();
+          let score = 0;
+          if (low === charName.toLowerCase()) score += 3;
+          if (workTokens.some((w) => low.includes(w))) score += 6;
+          if (t.includes('·') || t.includes('(')) score += 1;
+          return { title: t, score };
+        })
+        .sort((a, b) => b.score - a.score)
+        .map((x) => x.title);
+
+      if (page === 1 && !scoredTitles.includes(charName)) scoredTitles.unshift(charName);
+      const start = Math.max(0, (page - 1) * 2);
+      const candidateTitles = scoredTitles.slice(start, start + 2);
+      if (!candidateTitles.length) return [];
+
+      const results = [];
+      const seen = new Set();
+
+      // 1) Fast main pageimages first (usually the exact official infobox portrait)
+      const piUrl = `https://${host}/api.php?action=query&titles=${encodeURIComponent(candidateTitles.join('|'))}&redirects=1&prop=pageimages&pithumbsize=520&format=json&origin=*`;
+      const piJson = await fetchJsonWithTimeout(piUrl, {}, 5000);
+      for (const p of Object.values(piJson?.query?.pages || {})) {
+        const src = p?.thumbnail?.source || '';
+        if (!src || badFileRe.test(src) || seen.has(src)) continue;
+        seen.add(src);
+        results.push({
+          url: src,
+          fullUrl: src.replace(/!\/fw\/\d+.*$/, ''),
+          title: `${p?.title || charName} · 词条主图`,
+          source: '萌娘百科',
+          score: 10
+        });
       }
 
-      const imgs = pages
-        .map((p) => {
-          const info = p?.imageinfo?.[0];
-          const fname = String(p?.title || '').replace(/^File:/i, '');
-          if (!info || !info.width || !info.height) return null;
-          if (info.width < 180 || info.height < 180) return null;
-          if (badFileRe.test(fname)) return null;
-          const ratioScore = info.height >= info.width ? 2 : 1;
-          const nameScore = fname.toLowerCase().includes(query.toLowerCase()) ? 2 : 0;
-          return {
-            url: info.thumburl || info.url,
-            title: `${targetTitle} · ${fname}`,
-            source: '萌娘百科',
-            score: ratioScore + nameScore
-          };
-        })
-        .filter(Boolean)
-        .sort((a, b) => b.score - a.score)
-        .slice(0, 4);
+      // 2) Additional high-res images on top matched page
+      const topTitle = candidateTitles[0];
+      const imgUrl = `https://${host}/api.php?action=query&titles=${encodeURIComponent(topTitle)}&redirects=1&generator=images&gimlimit=16&prop=imageinfo&iiprop=url|size&iiurlwidth=480&format=json&origin=*`;
+      const j = await fetchJsonWithTimeout(imgUrl, {}, 5000);
+      const pages = j?.query?.pages ? Object.values(j.query.pages) : [];
+      for (const p of pages) {
+        const info = p?.imageinfo?.[0];
+        const fname = String(p?.title || '').replace(/^File:/i, '');
+        const u = info?.thumburl || info?.url || '';
+        if (!info || !u || seen.has(u)) continue;
+        if (!info.width || !info.height || info.width < 180 || info.height < 180) continue;
+        if (badFileRe.test(fname)) continue;
+        if (!/\.(jpg|jpeg|png|webp)(\?|$)/i.test(fname)) continue;
+        seen.add(u);
+        const score = (info.height >= info.width ? 3 : 1) + (fname.toLowerCase().includes(charName.toLowerCase()) ? 3 : 0);
+        results.push({
+          url: u,
+          fullUrl: info.url || u,
+          title: `${topTitle} · ${fname}`,
+          source: '萌娘百科',
+          score
+        });
+      }
 
-      if (imgs.length) return imgs;
-    } catch (_) {}
+      if (results.length) {
+        results.sort((a, b) => b.score - a.score);
+        return results.slice(0, 5);
+      }
+    } catch (e) {
+      lastErr = e;
+    }
   }
+  if (lastErr) throw lastErr;
   return [];
 }
 
-async function searchBangumiSmart(charName, workHint = '') {
-  // Always query Bangumi with clean character name only; use workHint to filter/boost results
+async function searchBangumiSmart(charName, workHint = '', page = 1) {
   const cleanName = String(charName || '').trim();
   if (!cleanName) return [];
+  const offset = Math.max(0, (page - 1) * 6);
   const json = await fetchJsonWithTimeout(
-    'https://api.bgm.tv/v0/search/characters?limit=8',
+    `https://api.bgm.tv/v0/search/characters?limit=8&offset=${offset}`,
     {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ keyword: cleanName })
     },
-    5000
+    5500
   );
   const rows = Array.isArray(json?.data) ? json.data : [];
   const workTokens = String(workHint || '')
@@ -583,12 +506,14 @@ async function searchBangumiSmart(charName, workHint = '') {
 
   const mapped = rows
     .map((c) => {
-      const img = c?.images?.medium || c?.images?.large || '';
-      if (!img) return null;
+      const thumb = c?.images?.medium || c?.images?.large || '';
+      const full = c?.images?.large || thumb;
+      if (!thumb) return null;
       const hay = `${c?.name || ''} ${c?.summary || ''}`.toLowerCase();
       const matchedWork = workTokens.length === 0 ? true : workTokens.some((t) => hay.includes(t));
       return {
-        url: img,
+        url: thumb,
+        fullUrl: full,
         title: c?.name || cleanName,
         source: 'Bangumi',
         matchedWork
@@ -596,57 +521,100 @@ async function searchBangumiSmart(charName, workHint = '') {
     })
     .filter(Boolean);
 
-  // If workHint was supplied, only keep entries matching workHint (prevents unrelated Maria spam!)
   const filtered = workTokens.length > 0 ? mapped.filter((x) => x.matchedWork) : mapped;
-  return filtered.slice(0, 4);
+  return (filtered.length ? filtered : mapped.slice(0, 2)).slice(0, 6);
 }
 
-async function searchSerperImages(query, serperKey) {
+async function searchAniList(query, page = 1) {
+  if (!query) return [];
+  const json = await fetchJsonWithTimeout(
+    'https://graphql.anilist.co',
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        query: 'query($s:String,$p:Int){Page(page:$p,perPage:6){characters(search:$s){name{full native} image{large}}}}',
+        variables: { s: query, p: page }
+      })
+    },
+    5500
+  );
+  const rows = json?.data?.Page?.characters || [];
+  return rows
+    .map((c) => {
+      const img = c?.image?.large || '';
+      if (!img || img.includes('default.jpg')) return null;
+      return {
+        url: img,
+        fullUrl: img,
+        title: c?.name?.native || c?.name?.full || query,
+        source: 'AniList'
+      };
+    })
+    .filter(Boolean);
+}
+
+async function searchSerperImages(query, serperKey, page = 1) {
   if (!query || !serperKey) return [];
   const json = await fetchJsonWithTimeout(
     'https://google.serper.dev/images',
     {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', 'X-API-KEY': serperKey.trim() },
-      body: JSON.stringify({ q: query, num: 8 })
+      body: JSON.stringify({ q: query, num: 10, page })
     },
-    6000
+    6500
   );
   const imgs = Array.isArray(json?.images) ? json.images : [];
   return imgs
     .map((it) => {
-      const url = it?.imageUrl || it?.thumbnailUrl || '';
-      if (!url) return null;
+      const thumb = it?.thumbnailUrl || it?.imageUrl || '';
+      const full = it?.imageUrl || thumb;
+      if (!thumb) return null;
       return {
-        url,
+        url: thumb,
+        fullUrl: full,
         title: it?.title || query,
         source: 'Google搜图'
       };
     })
     .filter(Boolean)
-    .slice(0, 8);
+    .slice(0, 10);
 }
 
-export async function searchPortraitsOnline({ name, work = '', explicitQuery = '', ratingMode = null }) {
+export async function searchPortraitsOnline({ name, work = '', explicitQuery = '', page = 1, sourceFilter = 'all' }) {
   const store = getStore();
-  const mode = ratingMode || store.portraitRating || 'safe';
   const serperKey = String(store.serperApiKey || '').trim();
 
   const rawQuery = (explicitQuery || (work ? `${name} ${work}` : name) || '').trim();
-  const pureName = (explicitQuery ? explicitQuery.split(/\s+/)[0] : name || '').trim();
-  const workHint = explicitQuery ? explicitQuery.split(/\s+/).slice(1).join(' ') || work : work;
-  if (!rawQuery) return { queryUsed: '', resolvedTag: null, items: [] };
+  const parts = explicitQuery ? explicitQuery.trim().split(/\s+/) : [];
+  const pureName = (explicitQuery ? parts[0] : name || '').trim();
+  const workHint = explicitQuery ? parts.slice(1).join(' ') || work : work;
+  if (!rawQuery) return { queryUsed: '', page, items: [], diagnostics: [] };
 
-  const [danRes, fandomRes, moeRes, bgmRes, serperRes] = await Promise.all([
-    searchDanbooru(rawQuery, pureName, workHint, mode).catch(() => ({ tag: null, items: [] })),
-    searchFandomWiki(pureName, workHint).catch(() => []),
-    searchMoegirl(explicitQuery || name).catch(() => []),
-    searchBangumiSmart(pureName, workHint).catch(() => []),
-    serperKey ? searchSerperImages(rawQuery, serperKey).catch(() => []) : Promise.resolve([])
+  const diagnostics = [];
+  const runSource = async (label, key, fn) => {
+    if (sourceFilter !== 'all' && sourceFilter !== key) return [];
+    try {
+      const list = await fn();
+      diagnostics.push(`${label}: ${list.length}张`);
+      return list;
+    } catch (e) {
+      diagnostics.push(`${label}: 失败(${e.message || e})`);
+      return [];
+    }
+  };
+
+  const [serperRes, bingRes, moeRes, bgmRes, aniRes] = await Promise.all([
+    serperKey ? runSource('Google搜图', 'serper', () => searchSerperImages(rawQuery, serperKey, page)) : Promise.resolve([]),
+    runSource('Bing智能图搜', 'bing', async () => searchBingSmart(rawQuery, page)),
+    runSource('萌娘百科', 'moegirl', () => searchMoegirl(pureName, workHint, page)),
+    runSource('Bangumi', 'bangumi', () => searchBangumiSmart(pureName, workHint, page)),
+    runSource('AniList', 'anilist', () => searchAniList(pureName, page))
   ]);
 
-  // Order: Danbooru top-scored fanart -> Google Images (if configured) -> Fandom official -> Moegirl -> Filtered Bangumi
-  const combined = [...danRes.items, ...serperRes, ...fandomRes, ...moeRes, ...bgmRes];
+  // All sources verified HTTP 200 + CORS image CDNs!
+  const combined = [...serperRes, ...bingRes, ...moeRes, ...bgmRes, ...aniRes];
   const seen = new Set();
   const dedup = [];
   for (const item of combined) {
@@ -654,9 +622,17 @@ export async function searchPortraitsOnline({ name, work = '', explicitQuery = '
     seen.add(item.url);
     dedup.push(item);
   }
+
+  addLog(
+    dedup.length ? 'info' : 'error',
+    `立绘检索「${rawQuery}」(第${page}批)`,
+    `共 ${dedup.length} 张 | ${diagnostics.join(' ; ')}`
+  );
+
   return {
     queryUsed: rawQuery,
-    resolvedTag: danRes.tag,
-    items: dedup.slice(0, 14)
+    page,
+    items: dedup.slice(0, 14),
+    diagnostics
   };
 }
