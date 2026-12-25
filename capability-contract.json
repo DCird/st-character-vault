@@ -1,0 +1,30 @@
+{
+  "schemaVersion": 1,
+  "minimum": {
+    "sillytavern": "1.12.0",
+    "tavernHelper": null
+  },
+  "requirements": [
+    {
+      "id": "host-context",
+      "owner": "sillytavern",
+      "symbol": "SillyTavern.getContext",
+      "required": true,
+      "fallback": null
+    },
+    {
+      "id": "th-worldbook",
+      "owner": "tavern-helper",
+      "symbol": "TavernHelper.getOrCreateChatWorldbook",
+      "required": false,
+      "fallback": "缺少酒馆助手世界书接口时，仍可完整使用本地主档案库、自定义API建档、轻量化立绘及标准世界书JSON导出，仅停用一键直写当前聊天世界书。"
+    },
+    {
+      "id": "th-generate-raw",
+      "owner": "tavern-helper",
+      "symbol": "TavernHelper.generateRaw",
+      "required": false,
+      "fallback": "缺少 generateRaw 时优先使用用户配置的自定义 OpenAI 兼容 API，或回退至 SillyTavern.getContext().generateQuietPrompt。"
+    }
+  ]
+}

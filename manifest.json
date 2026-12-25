@@ -1,0 +1,18 @@
+{
+  "display_name": "万界角色档案库 (Character Vault)",
+  "loading_order": 50,
+  "js": "index.js",
+  "css": "style.css",
+  "author": "白茆",
+  "version": "1.0.0",
+  "homePage": "https://github.com/DCird/st-character-vault",
+  "auto_update": true,
+  "minimum_client_version": "1.12.0",
+  "hooks": {
+    "activate": "activate",
+    "enable": "enable",
+    "disable": "disable",
+    "clean": "clean",
+    "delete": "onDelete"
+  }
+}

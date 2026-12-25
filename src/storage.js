@@ -1,0 +1,514 @@
+export const EXT_KEY = 'st_character_vault';
+const IDB_NAME = 'st_character_vault_portraits_v1';
+const IDB_STORE = 'portraits';
+const FALLBACK_LS_KEY = 'st_character_vault_fallback_v1';
+
+export const DEFAULT_SETTINGS = {
+  archiveMode: 'review', // 'auto' | 'review'
+  defaultTemplate: 'nsfw_harem', // 'nsfw_harem' | 'general_rp'
+  autoSyncOnMention: false,
+  autoFetchPortrait: true,
+  showFloatingButton: true,
+  portraitMaxSide: 360,
+  portraitQuality: 0.76,
+  api: {
+    provider: 'custom', // 'custom' | 'host'
+    baseUrl: '',
+    apiKey: '',
+    model: '',
+    temperature: 0.5,
+    maxTokens: 1200
+  },
+  records: {} // id -> CharacterRecord
+};
+
+export function getSTContext() {
+  try {
+    return window.SillyTavern?.getContext?.() || null;
+  } catch (_) {
+    return null;
+  }
+}
+
+function deepMergeDefaults(target, defaults) {
+  const out = { ...(target && typeof target === 'object' ? target : {}) };
+  for (const [k, v] of Object.entries(defaults)) {
+    if (v && typeof v === 'object' && !Array.isArray(v)) {
+      out[k] = deepMergeDefaults(out[k], v);
+    } else if (out[k] === undefined) {
+      out[k] = v;
+    }
+  }
+  return out;
+}
+
+export function getStore() {
+  const ctx = getSTContext();
+  if (ctx?.extensionSettings) {
+    ctx.extensionSettings[EXT_KEY] = deepMergeDefaults(ctx.extensionSettings[EXT_KEY], DEFAULT_SETTINGS);
+    return ctx.extensionSettings[EXT_KEY];
+  }
+  try {
+    const raw = localStorage.getItem(FALLBACK_LS_KEY);
+    const parsed = raw ? JSON.parse(raw) : {};
+    return deepMergeDefaults(parsed, DEFAULT_SETTINGS);
+  } catch (_) {
+    return deepMergeDefaults({}, DEFAULT_SETTINGS);
+  }
+}
+
+export function saveStore(store) {
+  const ctx = getSTContext();
+  if (ctx?.extensionSettings) {
+    ctx.extensionSettings[EXT_KEY] = store;
+    try {
+      ctx.saveSettingsDebounced?.();
+    } catch (_) {}
+  }
+  try {
+    // Strip apiKey from localStorage mirror if needed, or mirror full local fallback when ST absent
+    if (!ctx?.extensionSettings) {
+      localStorage.setItem(FALLBACK_LS_KEY, JSON.stringify(store));
+    }
+  } catch (_) {}
+}
+
+export function makeId(name) {
+  let h = 0;
+  const s = String(name || 'char') + ':' + Date.now().toString(36) + ':' + Math.random().toString(36).slice(2, 6);
+  for (let i = 0; i < s.length; i++) h = ((h << 5) - h + s.charCodeAt(i)) | 0;
+  return 'cv_' + (h >>> 0).toString(16).padStart(8, '0') + '_' + Date.now().toString(36);
+}
+
+export function listRecords() {
+  const store = getStore();
+  return Object.values(store.records || {}).sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+}
+
+export function findRecordByName(name) {
+  const target = String(name || '').trim().toLowerCase();
+  if (!target) return null;
+  return listRecords().find((r) => String(r.name || '').trim().toLowerCase() === target) || null;
+}
+
+export function upsertRecord(input, { pushHistory = true } = {}) {
+  const store = getStore();
+  const cleanName = String(input.name || '').trim();
+  if (!cleanName) throw new Error('角色名称不能为空');
+
+  const existing = (input.id && store.records[input.id]) || findRecordByName(cleanName);
+  const now = Date.now();
+  const id = existing ? existing.id : (input.id || makeId(cleanName));
+
+  const normalizeList = (val) => {
+    if (Array.isArray(val)) return Array.from(new Set(val.map((x) => String(x).trim()).filter(Boolean)));
+    return Array.from(
+      new Set(
+        String(val || '')
+          .split(/[,，、;；/|]+/)
+          .map((x) => x.trim())
+          .filter(Boolean)
+      )
+    );
+  };
+
+  const keys = normalizeList(input.keys);
+  if (!keys.includes(cleanName)) keys.unshift(cleanName);
+  const tags = normalizeList(input.tags);
+
+  const nextCore = {
+    name: cleanName,
+    work: String(input.work || existing?.work || '').trim(),
+    template: input.template || existing?.template || store.defaultTemplate || 'nsfw_harem',
+    keys,
+    tags,
+    look: String(input.look ?? existing?.look ?? '').trim(),
+    persona: String(input.persona ?? existing?.persona ?? '').trim(),
+    q1: String(input.q1 ?? existing?.q1 ?? '').trim(),
+    q2: String(input.q2 ?? existing?.q2 ?? '').trim(),
+    q3: String(input.q3 ?? existing?.q3 ?? '').trim(),
+    extraField: String(input.extraField ?? existing?.extraField ?? '').trim(),
+    portraitMeta: input.portraitMeta !== undefined ? input.portraitMeta : (existing?.portraitMeta || null)
+  };
+
+  let history = Array.isArray(existing?.history) ? existing.history.slice(0, 3) : [];
+  if (existing && pushHistory) {
+    const snapshot = {
+      savedAt: existing.updatedAt || now,
+      work: existing.work,
+      keys: existing.keys,
+      tags: existing.tags,
+      look: existing.look,
+      persona: existing.persona,
+      q1: existing.q1,
+      q2: existing.q2,
+      q3: existing.q3,
+      extraField: existing.extraField
+    };
+    const changed = JSON.stringify(snapshot) !== JSON.stringify({
+      savedAt: existing.updatedAt || now,
+      work: nextCore.work,
+      keys: nextCore.keys,
+      tags: nextCore.tags,
+      look: nextCore.look,
+      persona: nextCore.persona,
+      q1: nextCore.q1,
+      q2: nextCore.q2,
+      q3: nextCore.q3,
+      extraField: nextCore.extraField
+    });
+    if (changed) {
+      history = [snapshot, ...history].slice(0, 3);
+    }
+  }
+
+  const record = {
+    id,
+    ...nextCore,
+    createdAt: existing?.createdAt || now,
+    updatedAt: now,
+    history
+  };
+
+  store.records[id] = record;
+  saveStore(store);
+  return { record, isUpdate: Boolean(existing) };
+}
+
+export function rollbackRecord(id, historyIndex) {
+  const store = getStore();
+  const existing = store.records[id];
+  if (!existing || !Array.isArray(existing.history) || !existing.history[historyIndex]) {
+    throw new Error('找不到对应的历史版本');
+  }
+  const target = existing.history[historyIndex];
+  return upsertRecord({ ...existing, ...target, id: existing.id }, { pushHistory: true });
+}
+
+export async function deleteRecord(id) {
+  const store = getStore();
+  const rec = store.records[id];
+  if (!rec) return null;
+  delete store.records[id];
+  saveStore(store);
+  try {
+    await deletePortrait(id);
+  } catch (_) {}
+  return rec;
+}
+
+// ========================
+// XML + YAML Generator (strict global custom worldbook format, zero {{user}})
+// ========================
+function yamlQuote(v) {
+  const clean = String(v ?? '')
+    .replace(/\{\{user\}\}/gi, '同伴')
+    .replace(/\r?\n/g, ' ')
+    .trim();
+  const escaped = clean.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
+  return `"${escaped || '待补充'}"`;
+}
+
+function makeXmlTag(name) {
+  let h = 0;
+  const s = String(name || 'role');
+  for (let i = 0; i < s.length; i++) h = ((h << 5) - h + s.charCodeAt(i)) | 0;
+  const hex = (h >>> 0).toString(16).padStart(8, '0');
+  const ascii = s.toLowerCase().replace(/[^a-z0-9]+/g, '_').replace(/^_|_$/g, '').slice(0, 16);
+  return `character_${ascii ? ascii + '_' : ''}${hex}`;
+}
+
+export function formatRecordToWorldbookXmlYaml(rec) {
+  const tag = makeXmlTag(rec.name);
+  const isNsfw = rec.template !== 'general_rp';
+  const lines = [
+    `<${tag}>`,
+    '基础档案:',
+    `  名称: ${yamlQuote(rec.name)}`,
+    `  原作出处: ${yamlQuote(rec.work || '原创或未分类')}`,
+    ...(rec.tags?.length ? [`  标签分组: ${yamlQuote(rec.tags.join(' / '))}`] : []),
+    '外貌与标志锚点:',
+    `  外形与配饰: ${yamlQuote(rec.look)}`,
+    '性格与言语习惯:',
+    `  性格底色与自称: ${yamlQuote(rec.persona)}`,
+    '原味语料锚点:',
+    `  常态台词: ${yamlQuote(rec.q1)}`,
+    isNsfw ? `  羞耻反差台词: ${yamlQuote(rec.q2)}` : `  情绪波动台词: ${yamlQuote(rec.q2)}`,
+    isNsfw ? `  高潮失神台词: ${yamlQuote(rec.q3)}` : `  失态或动摇台词: ${yamlQuote(rec.q3)}`,
+    isNsfw ? '敏感带与专属能力:' : '背景关系与能力:',
+    isNsfw
+      ? `  敏感与色欲化能力: ${yamlQuote(rec.extraField)}`
+      : `  背景秘密与能力: ${yamlQuote(rec.extraField)}`,
+    `</${tag}>`
+  ];
+  return lines.join('\n');
+}
+
+// ========================
+// IndexedDB Lightweight Portrait Storage + Canvas Compressor
+// ========================
+function openPortraitDb() {
+  return new Promise((resolve, reject) => {
+    if (typeof indexedDB === 'undefined') {
+      reject(new Error('当前浏览器不支持 IndexedDB'));
+      return;
+    }
+    const req = indexedDB.open(IDB_NAME, 1);
+    req.onupgradeneeded = () => {
+      const db = req.result;
+      if (!db.objectStoreNames.contains(IDB_STORE)) {
+        db.createObjectStore(IDB_STORE, { keyPath: 'id' });
+      }
+    };
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error || new Error('打开立绘库失败'));
+  });
+}
+
+export async function putPortrait(id, dataUrl, sizeBytes, sourceLabel = '本地压缩') {
+  const db = await openPortraitDb();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(IDB_STORE, 'readwrite');
+    tx.objectStore(IDB_STORE).put({ id, dataUrl, sizeBytes, sourceLabel, updatedAt: Date.now() });
+    tx.oncomplete = () => {
+      db.close();
+      resolve({ id, sizeBytes, sourceLabel });
+    };
+    tx.onerror = () => {
+      db.close();
+      reject(tx.error || new Error('写入立绘失败'));
+    };
+  });
+}
+
+export async function getPortrait(id) {
+  try {
+    const db = await openPortraitDb();
+    return await new Promise((resolve, reject) => {
+      const tx = db.transaction(IDB_STORE, 'readonly');
+      const req = tx.objectStore(IDB_STORE).get(id);
+      req.onsuccess = () => {
+        db.close();
+        resolve(req.result || null);
+      };
+      req.onerror = () => {
+        db.close();
+        reject(req.error);
+      };
+    });
+  } catch (_) {
+    return null;
+  }
+}
+
+export async function deletePortrait(id) {
+  try {
+    const db = await openPortraitDb();
+    return await new Promise((resolve, reject) => {
+      const tx = db.transaction(IDB_STORE, 'readwrite');
+      tx.objectStore(IDB_STORE).delete(id);
+      tx.oncomplete = () => {
+        db.close();
+        resolve();
+      };
+      tx.onerror = () => {
+        db.close();
+        reject(tx.error);
+      };
+    });
+  } catch (_) {}
+}
+
+export async function getAllPortraits() {
+  try {
+    const db = await openPortraitDb();
+    return await new Promise((resolve, reject) => {
+      const tx = db.transaction(IDB_STORE, 'readonly');
+      const req = tx.objectStore(IDB_STORE).getAll();
+      req.onsuccess = () => {
+        db.close();
+        resolve(req.result || []);
+      };
+      req.onerror = () => {
+        db.close();
+        reject(req.error);
+      };
+    });
+  } catch (_) {
+    return [];
+  }
+}
+
+export async function cleanupOrphanPortraits() {
+  const store = getStore();
+  const validIds = new Set(Object.keys(store.records || {}));
+  const all = await getAllPortraits();
+  let removed = 0;
+  for (const p of all) {
+    if (!validIds.has(p.id)) {
+      await deletePortrait(p.id);
+      removed++;
+    }
+  }
+  return removed;
+}
+
+export async function getPortraitStorageStats() {
+  const all = await getAllPortraits();
+  let totalBytes = 0;
+  for (const p of all) totalBytes += p.sizeBytes || (p.dataUrl ? Math.round(p.dataUrl.length * 0.75) : 0);
+  return { count: all.length, totalBytes };
+}
+
+function loadImageElement(src, withCors = false) {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    if (withCors) img.crossOrigin = 'anonymous';
+    img.onload = () => resolve(img);
+    img.onerror = () => reject(new Error('图片加载失败或目标站点限制跨域读取'));
+    img.src = src;
+  });
+}
+
+export async function compressImageToDataUrl(source, { maxSide = 360, quality = 0.76 } = {}) {
+  let objectUrl = null;
+  try {
+    let img;
+    if (source instanceof Blob) {
+      objectUrl = URL.createObjectURL(source);
+      img = await loadImageElement(objectUrl, false);
+    } else if (typeof source === 'string') {
+      const isData = source.startsWith('data:');
+      img = await loadImageElement(source, !isData);
+    } else {
+      throw new Error('不支持的图片来源');
+    }
+
+    const w0 = img.naturalWidth || img.width || 1;
+    const h0 = img.naturalHeight || img.height || 1;
+    const scale = Math.min(1, maxSide / Math.max(w0, h0));
+    const w = Math.max(1, Math.round(w0 * scale));
+    const h = Math.max(1, Math.round(h0 * scale));
+
+    const canvas = document.createElement('canvas');
+    canvas.width = w;
+    canvas.height = h;
+    const ctx = canvas.getContext('2d');
+    ctx.drawImage(img, 0, 0, w, h);
+
+    let dataUrl = canvas.toDataURL('image/webp', quality);
+    if (!dataUrl.startsWith('data:image/webp')) {
+      dataUrl = canvas.toDataURL('image/jpeg', quality);
+    }
+    const base64Part = dataUrl.split(',')[1] || '';
+    const sizeBytes = Math.round((base64Part.length * 3) / 4);
+    return { dataUrl, sizeBytes, width: w, height: h };
+  } finally {
+    if (objectUrl) URL.revokeObjectURL(objectUrl);
+  }
+}
+
+// ========================
+// Export / Import (Never Leaks API Key!)
+// ========================
+export async function exportVaultPayload({ workFilter = '__ALL__', includePortraits = true } = {}) {
+  const all = listRecords();
+  const filtered = workFilter === '__ALL__' ? all : all.filter((r) => (r.work || '未分类') === workFilter);
+  const portraits = {};
+  if (includePortraits) {
+    for (const r of filtered) {
+      const p = await getPortrait(r.id);
+      if (p?.dataUrl) {
+        portraits[r.id] = { dataUrl: p.dataUrl, sizeBytes: p.sizeBytes, sourceLabel: p.sourceLabel };
+      }
+    }
+  }
+  return {
+    format: 'st-character-vault-backup',
+    schemaVersion: 1,
+    exportedAt: new Date().toISOString(),
+    count: filtered.length,
+    includesPortraits: includePortraits,
+    records: filtered,
+    portraits
+  };
+}
+
+export function analyzeImportPayload(payload) {
+  if (!payload || payload.format !== 'st-character-vault-backup' || !Array.isArray(payload.records)) {
+    throw new Error('不是有效的万界角色档案库备份 JSON 文件');
+  }
+  const incoming = payload.records;
+  const conflicts = [];
+  const fresh = [];
+  for (const rec of incoming) {
+    if (!rec?.name) continue;
+    const ex = findRecordByName(rec.name);
+    if (ex) conflicts.push({ incoming: rec, existing: ex });
+    else fresh.push(rec);
+  }
+  return { total: incoming.length, fresh, conflicts, portraits: payload.portraits || {} };
+}
+
+export async function applyImportPayload(analysis, strategy = 'skip') {
+  let added = 0;
+  let overwritten = 0;
+  let skipped = 0;
+  const portraits = analysis.portraits || {};
+
+  const importOne = async (rec, existing) => {
+    const oldId = rec.id;
+    const targetId = existing ? existing.id : undefined;
+    const { record } = upsertRecord({ ...rec, id: targetId }, { pushHistory: Boolean(existing) });
+    const p = oldId ? portraits[oldId] : null;
+    if (p?.dataUrl) {
+      await putPortrait(record.id, p.dataUrl, p.sizeBytes || Math.round(p.dataUrl.length * 0.75), p.sourceLabel || '备份导入');
+    }
+  };
+
+  for (const rec of analysis.fresh) {
+    await importOne(rec, null);
+    added++;
+  }
+  for (const pair of analysis.conflicts) {
+    if (strategy === 'overwrite') {
+      await importOne(pair.incoming, pair.existing);
+      overwritten++;
+    } else {
+      skipped++;
+    }
+  }
+  return { added, overwritten, skipped };
+}
+
+export function exportStandardWorldbookJson(records) {
+  const entries = {};
+  records.forEach((rec, idx) => {
+    entries[String(idx)] = {
+      uid: idx,
+      key: Array.isArray(rec.keys) && rec.keys.length ? rec.keys : [rec.name],
+      keysecondary: [],
+      comment: `角色:${rec.name}`,
+      content: formatRecordToWorldbookXmlYaml(rec),
+      constant: false,
+      vectorized: false,
+      selective: true,
+      selectiveLogic: 0,
+      addMemo: true,
+      order: 310 + idx,
+      position: 1,
+      disable: false,
+      excludeRecursion: true,
+      preventRecursion: true,
+      delayUntilRecursion: false,
+      probability: 100,
+      useProbability: true,
+      depth: 4,
+      group: '',
+      scanDepth: null,
+      caseSensitive: null,
+      matchWholeWords: null
+    };
+  });
+  return { entries };
+}
