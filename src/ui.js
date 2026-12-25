@@ -233,36 +233,58 @@ export function openPortraitModal(record, onChanged) {
     }
   };
 
-  // Zero-AI Direct Authoritative Scraper Section
+  // Zero-AI Danbooru High-Score + Moegirl + Smart Bangumi (+ optional Serper Google) Scraper
   const searchCard = el('div', 'cv-card');
-  searchCard.appendChild(el('div', '', '无 AI 直抓权威立绘（Bangumi + 萌娘百科 + AniList + MAL）'));
+  searchCard.appendChild(el('div', '', '无 AI 直抓高赞画师立绘（Danbooru精选 + 萌娘百科 + Bangumi）'));
   const searchRow = el('div', 'cv-row');
   const qInput = el('input', 'cv-input');
   qInput.type = 'text';
   qInput.style.flex = '1';
-  qInput.placeholder = `留空直接抓「${record.name}」（也可手输别名，如 寄叶二号B型）`;
+  qInput.placeholder = `留空自动搜「${record.name}${record.work ? ' ' + record.work : ''}」（支持角色+作品双词，如 maria bloodborne）`;
   const searchBtn = el('button', 'cv-btn cv-btn-primary cv-btn-sm', '直接抓取');
   searchBtn.type = 'button';
   searchRow.append(qInput, searchBtn);
 
+  const ratingRow = el('div', 'cv-row');
+  let curRating = store.portraitRating || 'safe';
+  const rSafeBtn = el('button', `cv-btn cv-btn-sm ${curRating === 'safe' ? 'cv-btn-primary' : ''}`, '全年龄+微涩');
+  rSafeBtn.type = 'button';
+  const rAllBtn = el('button', `cv-btn cv-btn-sm ${curRating === 'all' ? 'cv-btn-danger' : ''}`, '不限分级（含R18）');
+  rAllBtn.type = 'button';
+  const syncRatingUi = () => {
+    rSafeBtn.className = `cv-btn cv-btn-sm ${curRating === 'safe' ? 'cv-btn-primary' : ''}`;
+    rAllBtn.className = `cv-btn cv-btn-sm ${curRating === 'all' ? 'cv-btn-danger' : ''}`;
+  };
+  rSafeBtn.addEventListener('click', () => {
+    curRating = 'safe';
+    syncRatingUi();
+  });
+  rAllBtn.addEventListener('click', () => {
+    curRating = 'all';
+    syncRatingUi();
+  });
+  ratingRow.append(el('span', 'cv-muted', '分级：'), rSafeBtn, rAllBtn);
+
   const grid = el('div', 'cv-portrait-grid');
-  const statusHint = el('div', 'cv-muted', '完全不消耗 AI Token，直接从权威中文/二次元数据库拉取官方立绘，点击任一张自动压缩入库。');
+  const statusHint = el('div', 'cv-muted', '优先抓取 Danbooru 全站高赞单人立绘（自动消歧角色+作品），点选任一张自动压缩至 ~25KB WebP。');
 
   searchBtn.addEventListener('click', async () => {
     searchBtn.disabled = true;
     searchBtn.textContent = '抓取中...';
-    statusHint.textContent = '正在并发抓取 Bangumi / 萌娘百科 / AniList...';
+    statusHint.textContent = '正在匹配角色标签并拉取高赞立绘...';
     grid.textContent = '';
     try {
       const res = await searchPortraitsOnline({
         name: record.name,
         work: record.work,
-        explicitQuery: qInput.value.trim()
+        explicitQuery: qInput.value.trim(),
+        ratingMode: curRating
       });
       if (!res.items.length) {
-        statusHint.textContent = `词条「${res.queryUsed}」未抓到候选图，可尝试换角色全名/别名，或点下方直接选本地图。`;
+        statusHint.textContent = `未抓到「${res.queryUsed}」的高赞立绘，可换角色英文名+作品名（如 lady maria）或直接点下方选本地图片。`;
       } else {
-        statusHint.textContent = `词条「${res.queryUsed}」共抓到 ${res.items.length} 张立绘，点选即压缩保存：`;
+        const tagNote = res.resolvedTag ? `（命中角色Tag：${res.resolvedTag}）` : '';
+        statusHint.textContent = `共抓到 ${res.items.length} 张精选立绘${tagNote}，点选即压缩入库：`;
         for (const item of res.items) {
           const btn = el('button', 'cv-portrait-opt');
           btn.type = 'button';
@@ -285,7 +307,7 @@ export function openPortraitModal(record, onChanged) {
     }
   });
 
-  searchCard.append(searchRow, statusHint, grid);
+  searchCard.append(searchRow, ratingRow, statusHint, grid);
   modal.appendChild(searchCard);
 
   // Local upload (explicit visible button bypassing ST global input[type=file]{display:none})
@@ -606,7 +628,7 @@ export function openVaultModal(initialTab = 'library') {
 
   const header = el('div', 'cv-header');
   const titleWrap = el('div', 'cv-title');
-  titleWrap.append(el('span', '', '万界角色档案库'), el('span', 'cv-badge-ver', 'v1.1 独立版'));
+  titleWrap.append(el('span', '', '万界角色档案库'), el('span', 'cv-badge-ver', 'v1.2 独立版'));
   const closeBtn = el('button', 'cv-btn cv-btn-sm', '关闭');
   closeBtn.type = 'button';
   closeBtn.addEventListener('click', () => closeVaultModal());
@@ -1344,6 +1366,16 @@ export function openVaultModal(initialTab = 'library') {
     sideSel.appendChild(new Option('高清 480px（约 30～55 KB/张）', '480'));
     sideSel.value = String(store.portraitMaxSide || 360);
 
+    const ratingSel = el('select', 'cv-select');
+    ratingSel.appendChild(new Option('全年龄 + 微涩（推荐，画师精选立绘）', 'safe'));
+    ratingSel.appendChild(new Option('不限分级（含 R18 涩图）', 'all'));
+    ratingSel.value = store.portraitRating || 'safe';
+
+    const serperInp = el('input', 'cv-input');
+    serperInp.type = 'password';
+    serperInp.placeholder = '选填：Serper.dev Key（填了可解锁全网 Google 搜图，导出备份绝不导出）';
+    serperInp.value = store.serperApiKey || '';
+
     const makeToggle = (label, checked) => {
       const w = el('label', 'cv-row');
       w.style.fontSize = '12px';
@@ -1354,7 +1386,7 @@ export function openVaultModal(initialTab = 'library') {
       return { w, c };
     };
 
-    const tAutoPic = makeToggle('新建档案时自动无 AI 直抓权威立绘（Bangumi/萌娘百科）并压缩保存', store.autoFetchPortrait);
+    const tAutoPic = makeToggle('新建档案时自动无 AI 直抓高赞立绘（Danbooru/萌娘百科）并压缩保存', store.autoFetchPortrait);
     const tAutoSync = makeToggle('聊天中提到主档案库已有角色时，自动同步为当前聊天绿灯条目', store.autoSyncOnMention);
     const tFab = makeToggle('在右下角显示悬浮快捷球（关闭后仍可从魔杖菜单打开）', store.showFloatingButton);
 
@@ -1364,8 +1396,12 @@ export function openVaultModal(initialTab = 'library') {
     pf2.append(el('span', '', '默认建档模板'), tplSel);
     const pf3 = el('label', 'cv-field');
     pf3.append(el('span', '', '立绘压缩最大边长（WebP 轻量化）'), sideSel);
+    const pf4 = el('label', 'cv-field');
+    pf4.append(el('span', '', 'Danbooru 默认立绘分级'), ratingSel);
+    const pf5 = el('label', 'cv-field');
+    pf5.append(el('span', '', 'Serper.dev Google 搜图 Key（选填，专攻真人影视/极冷门角色）'), serperInp);
 
-    prefCard.append(pf1, pf2, pf3, tAutoPic.w, tAutoSync.w, tFab.w);
+    prefCard.append(pf1, pf2, pf3, pf4, pf5, tAutoPic.w, tAutoSync.w, tFab.w);
     body.appendChild(prefCard);
 
     const actRow = el('div', 'cv-row');
@@ -1385,6 +1421,8 @@ export function openVaultModal(initialTab = 'library') {
       s.archiveMode = modeSel.value;
       s.defaultTemplate = tplSel.value;
       s.portraitMaxSide = parseInt(sideSel.value, 10) || 360;
+      s.portraitRating = ratingSel.value;
+      s.serperApiKey = serperInp.value.trim();
       s.autoFetchPortrait = tAutoPic.c.checked;
       s.autoSyncOnMention = tAutoSync.c.checked;
       s.showFloatingButton = tFab.c.checked;

@@ -8,7 +8,7 @@ function normalizeBaseUrl(raw) {
   return u;
 }
 
-async function fetchJsonWithTimeout(url, opts = {}, timeoutMs = 5000) {
+async function fetchJsonWithTimeout(url, opts = {}, timeoutMs = 5500) {
   const controller = new AbortController();
   const tid = setTimeout(() => controller.abort(), timeoutMs);
   try {
@@ -283,17 +283,13 @@ export async function scanChatCharactersInRange({
   const existSet = new Set(existingNames.map((n) => String(n).trim().toLowerCase()));
   const resultMap = new Map();
 
-  // 1. Instant zero-token local extraction across the whole chosen range
   const rangeMsgs = chat.slice(from, to + 1);
   for (const item of localPreExtractCharacters(rangeMsgs, existSet)) {
     resultMap.set(item.name.toLowerCase(), item);
   }
 
-  if (!useAi) {
-    return Array.from(resultMap.values());
-  }
+  if (!useAi) return Array.from(resultMap.values());
 
-  // 2. Chunked AI scan so high floors never get truncated or dropped
   const step = Math.max(5, chunkSize);
   const totalChunks = Math.ceil((to - from + 1) / step);
 
@@ -311,7 +307,6 @@ export async function scanChatCharactersInRange({
           .replace(/<dex_profile>[\s\S]*?<\/dex_profile>/gi, '')
           .trim();
         if (!clean) return '';
-        // Keep both head & tail of long messages so late-appearing characters are never clipped
         const excerpt = clean.length > 900 ? `${clean.slice(0, 480)}\n…\n${clean.slice(-380)}` : clean;
         return `[第${cStart + offset}楼] ${excerpt}`;
       })
@@ -334,41 +329,149 @@ export async function scanChatCharactersInRange({
         if (!name || existSet.has(low) || resultMap.has(low)) continue;
         resultMap.set(low, { name, work: String(item?.work || '').trim(), source: `第${cStart}-${cEnd}楼` });
       }
-    } catch (_) {
-      // Keep results collected from other chunks & local extraction
-    }
+    } catch (_) {}
   }
 
   return Array.from(resultMap.values());
 }
 
 // ========================
-// Zero-AI Direct Authoritative Portrait Scraper
-// Priority: Bangumi (bgm.tv) + Moegirl (萌娘百科) + AniList + Jikan -> Wiki fallback only if empty
+// v1.2 Zero-AI High-Score Portrait Engine
+// 1. Danbooru (Top-scored character fanart/official art, strict category=4 tag resolution)
+// 2. Moegirl (萌娘百科) + Smart-filtered Bangumi (Chinese/domestic anime & games)
+// 3. Optional Serper.dev Google Images (if user configured free API key)
 // ========================
-async function searchBangumi(query) {
-  if (!query) return [];
-  const json = await fetchJsonWithTimeout(
-    'https://api.bgm.tv/v0/search/characters?limit=6',
-    {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ keyword: query })
-    },
-    5000
+async function resolveDanbooruCharacterTag(rawQuery, workHint = '') {
+  const q = rawQuery.trim();
+  if (!q) return null;
+  const words = q.toLowerCase().split(/\s+/).filter(Boolean);
+  const workWords = String(workHint || '')
+    .toLowerCase()
+    .split(/[\s:：/·\-()（）《》]+/)
+    .filter((w) => w.length >= 2);
+
+  // Step A: Multi-word "character copyright" query (e.g. "maria bloodborne" or "2b nier")
+  if (words.length >= 2) {
+    try {
+      const [ac0, ac1] = await Promise.all([
+        fetchJsonWithTimeout(`https://danbooru.donmai.us/autocomplete.json?search[query]=${encodeURIComponent(words[0])}&search[type]=tag_query&limit=8`, {}, 4500).catch(() => []),
+        fetchJsonWithTimeout(`https://danbooru.donmai.us/autocomplete.json?search[query]=${encodeURIComponent(words[words.length - 1])}&search[type]=tag_query&limit=8`, {}, 4500).catch(() => [])
+      ]);
+      const cpLast = ac1.find((x) => x.category === 3)?.value;
+      const cpFirst = ac0.find((x) => x.category === 3)?.value;
+      const copyrightTag = cpLast || cpFirst;
+      const charWord = cpLast ? words[0] : words[words.length - 1];
+
+      if (copyrightTag) {
+        const posts = await fetchJsonWithTimeout(
+          `https://danbooru.donmai.us/posts.json?tags=${encodeURIComponent(copyrightTag)}+order:score&limit=45`,
+          {},
+          5500
+        );
+        const freq = new Map();
+        for (const p of posts) {
+          for (const t of String(p.tag_string_character || '').split(' ')) {
+            if (t && t.includes(charWord)) freq.set(t, (freq.get(t) || 0) + 1);
+          }
+        }
+        const ranked = Array.from(freq.entries()).sort((a, b) => b[1] - a[1]);
+        if (ranked.length) return ranked[0][0];
+      }
+    } catch (_) {}
+  }
+
+  // Step B: Direct autocomplete strictly filtered to Character tags (category === 4)
+  const charTagCandidates = new Map(); // tagName -> postCount
+
+  try {
+    const ac = await fetchJsonWithTimeout(
+      `https://danbooru.donmai.us/autocomplete.json?search[query]=${encodeURIComponent(q)}&search[type]=tag_query&limit=10`,
+      {},
+      4500
+    );
+    for (const item of Array.isArray(ac) ? ac : []) {
+      if (item?.category === 4 && item?.value) {
+        charTagCandidates.set(item.value, item.post_count || 1);
+      }
+    }
+  } catch (_) {}
+
+  // Step C: Wiki other_names match (crucial for Chinese/Japanese names like 芙莉莲, 阿尔托莉雅, 影心, 2B)
+  // Verify each wiki title is actually a Character tag (category === 4) via tags.json!
+  if (charTagCandidates.size === 0) {
+    try {
+      const wikis = await fetchJsonWithTimeout(
+        `https://danbooru.donmai.us/wiki_pages.json?search[other_names_match]=*${encodeURIComponent(q)}*&limit=10`,
+        {},
+        5000
+      );
+      const titles = (Array.isArray(wikis) ? wikis : []).map((w) => w?.title).filter(Boolean);
+      if (titles.length) {
+        const tagInfo = await fetchJsonWithTimeout(
+          `https://danbooru.donmai.us/tags.json?search[name_comma]=${encodeURIComponent(titles.join(','))}&search[category]=4&limit=10`,
+          {},
+          4500
+        );
+        for (const t of Array.isArray(tagInfo) ? tagInfo : []) {
+          if (t?.name && t.category === 4) {
+            charTagCandidates.set(t.name, t.post_count || 1);
+          }
+        }
+      }
+    } catch (_) {}
+  }
+
+  if (charTagCandidates.size === 0) return null;
+
+  // Pick best character tag (boost tags matching workHint, otherwise highest post_count)
+  const sorted = Array.from(charTagCandidates.entries()).sort((a, b) => {
+    const aHit = workWords.some((w) => a[0].includes(w)) ? 1 : 0;
+    const bHit = workWords.some((w) => b[0].includes(w)) ? 1 : 0;
+    if (aHit !== bHit) return bHit - aHit;
+    return b[1] - a[1];
+  });
+  return sorted[0][0];
+}
+
+async function searchDanbooru(rawQuery, workHint = '', ratingMode = 'safe') {
+  const charTag = await resolveDanbooruCharacterTag(rawQuery, workHint);
+  if (!charTag) return { tag: null, items: [] };
+
+  // Danbooru anonymous allows 2 tags: characterTag + order:score -> fetches top-scored fanart/official art!
+  const posts = await fetchJsonWithTimeout(
+    `https://danbooru.donmai.us/posts.json?tags=${encodeURIComponent(charTag)}+order:score&limit=36`,
+    {},
+    6000
   );
-  const rows = Array.isArray(json?.data) ? json.data : [];
-  return rows
-    .map((c) => {
-      const img = c?.images?.medium || c?.images?.large || c?.images?.grid || '';
-      if (!img) return null;
-      return {
-        url: img,
-        title: c?.name || query,
-        source: 'Bangumi'
-      };
-    })
-    .filter(Boolean);
+
+  const allowRatings = ratingMode === 'all' ? new Set(['g', 's', 'q', 'e']) : new Set(['g', 's']);
+  const scored = [];
+
+  for (const p of Array.isArray(posts) ? posts : []) {
+    if (!allowRatings.has(p.rating)) continue;
+    const url = p.large_file_url || p.file_url || p.preview_file_url || '';
+    if (!url || !/\.(jpg|jpeg|png|webp)(\?|$)/i.test(url)) continue;
+
+    const tags = String(p.tag_string_general || '');
+    const isSolo = tags.includes('solo') || tags.includes('1girl');
+    const isComic = tags.includes('comic') || tags.includes('4koma') || tags.includes('monochrome') || tags.includes('speech_bubble');
+    const isPortraitRatio = p.image_height && p.image_width && p.image_height >= p.image_width * 0.85;
+
+    let rank = Number(p.score || 0);
+    if (isSolo) rank += 120;
+    if (isPortraitRatio) rank += 60;
+    if (isComic) rank -= 200;
+
+    scored.push({
+      url,
+      title: `${charTag.replace(/_/g, ' ')} (★${p.score || 0})`,
+      source: 'Danbooru精选',
+      rank
+    });
+  }
+
+  scored.sort((a, b) => b.rank - a.rank);
+  return { tag: charTag, items: scored.slice(0, 9) };
 }
 
 async function searchMoegirl(query) {
@@ -378,7 +481,6 @@ async function searchMoegirl(query) {
 
   for (const host of hosts) {
     try {
-      // Step 1: Resolve exact page or top search match on Moegirl
       let targetTitle = query;
       const directUrl = `https://${host}/api.php?action=query&titles=${encodeURIComponent(query)}&redirects=1&generator=images&gimlimit=14&prop=imageinfo&iiprop=url|size&iiurlwidth=420&format=json&origin=*`;
       let json = await fetchJsonWithTimeout(directUrl, {}, 4500);
@@ -403,7 +505,6 @@ async function searchMoegirl(query) {
           if (!info || !info.width || !info.height) return null;
           if (info.width < 180 || info.height < 180) return null;
           if (badFileRe.test(fname)) return null;
-          // Prefer portrait aspect ratio (height >= 0.75 * width)
           const ratioScore = info.height >= info.width ? 2 : 1;
           const nameScore = fname.toLowerCase().includes(query.toLowerCase()) ? 2 : 0;
           return {
@@ -415,108 +516,98 @@ async function searchMoegirl(query) {
         })
         .filter(Boolean)
         .sort((a, b) => b.score - a.score)
-        .slice(0, 5);
+        .slice(0, 4);
 
       if (imgs.length) return imgs;
-    } catch (_) {
-      // Try next Moegirl host
-    }
+    } catch (_) {}
   }
   return [];
 }
 
-async function searchAniList(query) {
-  if (!query) return [];
+async function searchBangumiSmart(charName, workHint = '') {
+  // Always query Bangumi with clean character name only; use workHint to filter/boost results
+  const cleanName = String(charName || '').trim();
+  if (!cleanName) return [];
   const json = await fetchJsonWithTimeout(
-    'https://graphql.anilist.co',
+    'https://api.bgm.tv/v0/search/characters?limit=8',
     {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        query: 'query($s:String){Page(perPage:5){characters(search:$s){name{full native} image{large}}}}',
-        variables: { s: query }
-      })
+      body: JSON.stringify({ keyword: cleanName })
     },
     5000
   );
-  const rows = json?.data?.Page?.characters || [];
-  return rows
-    .map((c) => {
-      const img = c?.image?.large || '';
-      if (!img || img.includes('default.jpg')) return null;
-      return {
-        url: img,
-        title: c?.name?.native || c?.name?.full || query,
-        source: 'AniList'
-      };
-    })
-    .filter(Boolean);
-}
-
-async function searchJikan(query) {
-  if (!query) return [];
-  const json = await fetchJsonWithTimeout(
-    `https://api.jikan.moe/v4/characters?q=${encodeURIComponent(query)}&limit=5`,
-    {},
-    4500
-  );
   const rows = Array.isArray(json?.data) ? json.data : [];
-  return rows
-    .map((item) => {
-      const img = item?.images?.webp?.image_url || item?.images?.jpg?.image_url || '';
-      if (!img || img.includes('questionmark')) return null;
+  const workTokens = String(workHint || '')
+    .toLowerCase()
+    .split(/[\s:：/·\-()（）《》]+/)
+    .filter((w) => w.length >= 2);
+
+  const mapped = rows
+    .map((c) => {
+      const img = c?.images?.medium || c?.images?.large || '';
+      if (!img) return null;
+      const hay = `${c?.name || ''} ${c?.summary || ''}`.toLowerCase();
+      const matchedWork = workTokens.length === 0 ? true : workTokens.some((t) => hay.includes(t));
       return {
         url: img,
-        title: item?.name || query,
-        source: 'MAL/Jikan'
+        title: c?.name || cleanName,
+        source: 'Bangumi',
+        matchedWork
       };
     })
     .filter(Boolean);
+
+  // If workHint was supplied, only keep entries matching workHint (prevents unrelated Maria spam!)
+  const filtered = workTokens.length > 0 ? mapped.filter((x) => x.matchedWork) : mapped;
+  return filtered.slice(0, 4);
 }
 
-async function searchWikipediaFallback(query, lang = 'zh') {
-  if (!query) return [];
-  const url = `https://${lang}.wikipedia.org/w/api.php?action=query&generator=search&gsrsearch=${encodeURIComponent(query)}&gsrlimit=4&prop=pageimages&pithumbsize=420&format=json&origin=*`;
-  const json = await fetchJsonWithTimeout(url, {}, 4500);
-  const pages = json?.query?.pages ? Object.values(json.query.pages) : [];
-  return pages
-    .map((p) => {
-      const src = p?.thumbnail?.source || '';
-      const title = String(p?.title || '');
-      if (!src || /系列|列表|导演|制作人/.test(title)) return null;
+async function searchSerperImages(query, serperKey) {
+  if (!query || !serperKey) return [];
+  const json = await fetchJsonWithTimeout(
+    'https://google.serper.dev/images',
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'X-API-KEY': serperKey.trim() },
+      body: JSON.stringify({ q: query, num: 8 })
+    },
+    6000
+  );
+  const imgs = Array.isArray(json?.images) ? json.images : [];
+  return imgs
+    .map((it) => {
+      const url = it?.imageUrl || it?.thumbnailUrl || '';
+      if (!url) return null;
       return {
-        url: src,
-        title,
-        source: lang === 'zh' ? '中文维基' : 'Wikipedia'
+        url,
+        title: it?.title || query,
+        source: 'Google搜图'
       };
     })
-    .filter(Boolean);
+    .filter(Boolean)
+    .slice(0, 8);
 }
 
-export async function searchPortraitsOnline({ name, work = '', explicitQuery = '' }) {
-  const mainQuery = (explicitQuery || name || '').trim();
-  if (!mainQuery) return { queryUsed: '', items: [] };
+export async function searchPortraitsOnline({ name, work = '', explicitQuery = '', ratingMode = null }) {
+  const store = getStore();
+  const mode = ratingMode || store.portraitRating || 'safe';
+  const serperKey = String(store.serperApiKey || '').trim();
 
-  // Pure direct multi-source fetch without calling any AI model!
-  const [bgmRes, moeRes, aniRes, jikanRes] = await Promise.all([
-    searchBangumi(mainQuery).catch(() => []),
-    searchMoegirl(mainQuery).catch(() => []),
-    searchAniList(mainQuery).catch(() => []),
-    searchJikan(mainQuery).catch(() => [])
+  const rawQuery = (explicitQuery || (work ? `${name} ${work}` : name) || '').trim();
+  const pureName = (explicitQuery ? explicitQuery.split(/\s+/)[0] : name || '').trim();
+  const workHint = explicitQuery ? explicitQuery.split(/\s+/).slice(1).join(' ') || work : work;
+  if (!rawQuery) return { queryUsed: '', resolvedTag: null, items: [] };
+
+  const [danRes, moeRes, bgmRes, serperRes] = await Promise.all([
+    searchDanbooru(rawQuery, workHint, mode).catch(() => ({ tag: null, items: [] })),
+    searchMoegirl(explicitQuery || name).catch(() => []),
+    searchBangumiSmart(pureName, workHint).catch(() => []),
+    serperKey ? searchSerperImages(rawQuery, serperKey).catch(() => []) : Promise.resolve([])
   ]);
 
-  let combined = [...bgmRes, ...moeRes, ...aniRes, ...jikanRes];
-
-  // Only fall back to Wikipedia if all 4 anime/game authoritative databases returned nothing
-  if (combined.length === 0) {
-    const wikiQuery = work ? `${mainQuery} ${work}` : mainQuery;
-    const [zhWiki, enWiki] = await Promise.all([
-      searchWikipediaFallback(wikiQuery, 'zh').catch(() => []),
-      searchWikipediaFallback(wikiQuery, 'en').catch(() => [])
-    ]);
-    combined = [...zhWiki, ...enWiki];
-  }
-
+  // Order: Danbooru top-scored fanart -> Google Images (if configured) -> Moegirl -> Filtered Bangumi
+  const combined = [...danRes.items, ...serperRes, ...moeRes, ...bgmRes];
   const seen = new Set();
   const dedup = [];
   for (const item of combined) {
@@ -524,5 +615,9 @@ export async function searchPortraitsOnline({ name, work = '', explicitQuery = '
     seen.add(item.url);
     dedup.push(item);
   }
-  return { queryUsed: mainQuery, items: dedup.slice(0, 12) };
+  return {
+    queryUsed: rawQuery,
+    resolvedTag: danRes.tag,
+    items: dedup.slice(0, 14)
+  };
 }

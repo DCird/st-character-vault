@@ -8,9 +8,11 @@ export const DEFAULT_SETTINGS = {
   defaultTemplate: 'nsfw_harem', // 'nsfw_harem' | 'general_rp'
   autoSyncOnMention: false,
   autoFetchPortrait: true,
+  portraitRating: 'safe', // 'safe' (g+s) | 'all' (g+s+q+e)
   showFloatingButton: true,
   portraitMaxSide: 360,
   portraitQuality: 0.76,
+  serperApiKey: '',
   api: {
     provider: 'custom', // 'custom' | 'host'
     baseUrl: '',
