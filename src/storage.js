@@ -365,11 +365,40 @@ export async function getPortraitStorageStats() {
 function loadImageElement(src, withCors = false) {
   return new Promise((resolve, reject) => {
     const img = new Image();
+    img.referrerPolicy = 'no-referrer';
     if (withCors) img.crossOrigin = 'anonymous';
     img.onload = () => resolve(img);
     img.onerror = () => reject(new Error('图片加载失败或目标站点限制跨域读取'));
     img.src = src;
   });
+}
+
+async function fetchImageBlobCors(url) {
+  const tryFetch = async (targetUrl) => {
+    const res = await fetch(targetUrl, {
+      mode: 'cors',
+      cache: 'no-store',
+      referrerPolicy: 'no-referrer'
+    });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const blob = await res.blob();
+    if (!blob || blob.size < 100 || (blob.type && !blob.type.startsWith('image/'))) {
+      throw new Error('返回的不是有效图片数据');
+    }
+    return blob;
+  };
+
+  try {
+    return await tryFetch(url);
+  } catch (directErr) {
+    // Fallback via CORS image proxy for third-party links lacking ACAO headers
+    const proxyUrl = `https://wsrv.nl/?url=${encodeURIComponent(url)}&w=720&output=webp`;
+    try {
+      return await tryFetch(proxyUrl);
+    } catch (_) {
+      throw directErr;
+    }
+  }
 }
 
 export async function compressImageToDataUrl(source, { maxSide = 360, quality = 0.76 } = {}) {
@@ -380,8 +409,16 @@ export async function compressImageToDataUrl(source, { maxSide = 360, quality = 
       objectUrl = URL.createObjectURL(source);
       img = await loadImageElement(objectUrl, false);
     } else if (typeof source === 'string') {
-      const isData = source.startsWith('data:');
-      img = await loadImageElement(source, !isData);
+      if (source.startsWith('data:')) {
+        img = await loadImageElement(source, false);
+      } else if (/^https?:\/\//i.test(source)) {
+        // Use cache:'no-store' CORS fetch to avoid Chromium non-CORS <img> cache poisoning
+        const blob = await fetchImageBlobCors(source);
+        objectUrl = URL.createObjectURL(blob);
+        img = await loadImageElement(objectUrl, false);
+      } else {
+        img = await loadImageElement(source, true);
+      }
     } else {
       throw new Error('不支持的图片来源');
     }

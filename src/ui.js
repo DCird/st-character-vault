@@ -150,25 +150,36 @@ export function closeVaultModal() {
 // ========================
 // Fullscreen HD Portrait Lightbox (立绘鉴赏器)
 // ========================
-export function openPortraitLightbox({ src, caption = '', actionLabel = '', onAction = null }) {
+export function openPortraitLightbox({ src, fallbackSrc = '', caption = '', actionLabel = '', onAction = null }) {
   closeLightbox();
+  if (!src && !fallbackSrc) return;
   const lb = el('div', 'cv-lightbox');
   lb.id = LIGHTBOX_ID;
   lb.setAttribute('role', 'dialog');
   lb.setAttribute('aria-modal', 'true');
 
+  const isOriginRemote = Boolean(src && /^https?:\/\//i.test(src));
+  let usedFallback = false;
+
   const img = document.createElement('img');
   img.className = 'cv-lightbox-img';
   img.referrerPolicy = 'no-referrer';
-  img.src = src;
+  img.src = src || fallbackSrc;
   img.alt = caption || '立绘鉴赏';
 
-  const dimSpan = el('span', '', caption ? `${caption}（加载中...）` : '正在加载高清大图...');
+  const dimSpan = el('span', '', caption ? `${caption}（加载${isOriginRemote ? '高清原图' : '图片'}中...）` : '正在加载高清大图...');
   img.onload = () => {
     const dim = img.naturalWidth && img.naturalHeight ? ` · ${img.naturalWidth}×${img.naturalHeight}` : '';
-    dimSpan.textContent = `${caption || '高清立绘'}${dim}`;
+    const modeTag = usedFallback ? ' [离线回退·压缩图]' : isOriginRemote ? ' [高清原图]' : ' [本地压缩图]';
+    dimSpan.textContent = `${caption || '高清立绘'}${dim}${modeTag}`;
   };
   img.onerror = () => {
+    if (!usedFallback && fallbackSrc && img.src !== fallbackSrc) {
+      usedFallback = true;
+      addLog('info', '原图暂不可达，已回退本地压缩图鉴赏', src);
+      img.src = fallbackSrc;
+      return;
+    }
     dimSpan.textContent = `❌ 该图片原图无法加载（可能源站限流或网络异常）`;
     addLog('error', '大图鉴赏加载失败', src);
   };
@@ -218,6 +229,7 @@ async function tryAutoFetchPortraitForRecord(record, explicitQuery = '') {
     });
     if (!res.items.length) return false;
     const first = res.items[0];
+    const originUrl = first.fullUrl || first.url;
     try {
       const compressed = await compressImageToDataUrl(first.url, {
         maxSide: store.portraitMaxSide || 360,
@@ -228,18 +240,19 @@ async function tryAutoFetchPortraitForRecord(record, explicitQuery = '') {
         {
           ...record,
           id: record.id,
-          portraitMeta: { mode: 'idb', sizeBytes: compressed.sizeBytes, source: first.source }
+          portraitMeta: { mode: 'idb', sizeBytes: compressed.sizeBytes, source: first.source, originUrl }
         },
         { pushHistory: false }
       );
       addLog('success', `自动抓取立绘「${record.name}」`, `${first.source} · ${fmtBytes(compressed.sizeBytes)}`);
       return true;
     } catch (_) {
+      await deletePortrait(record.id);
       upsertRecord(
         {
           ...record,
           id: record.id,
-          portraitMeta: { mode: 'url', url: first.url, source: first.source }
+          portraitMeta: { mode: 'url', url: first.url, originUrl, source: first.source }
         },
         { pushHistory: false }
       );
@@ -287,14 +300,19 @@ export function openPortraitModal(record, onChanged) {
   clearBtn.type = 'button';
 
   let currentPreviewSrc = '';
+  let currentPreviewFallback = '';
   let currentPreviewCap = '';
 
   const openCurLightbox = () => {
-    if (!currentPreviewSrc) {
+    if (!currentPreviewSrc && !currentPreviewFallback) {
       showToast('当前尚未设置立绘', 'info');
       return;
     }
-    openPortraitLightbox({ src: currentPreviewSrc, caption: currentPreviewCap });
+    openPortraitLightbox({
+      src: currentPreviewSrc || currentPreviewFallback,
+      fallbackSrc: currentPreviewFallback,
+      caption: currentPreviewCap
+    });
   };
   viewCurBtn.addEventListener('click', openCurLightbox);
   previewImgBox.addEventListener('click', openCurLightbox);
@@ -315,35 +333,44 @@ export function openPortraitModal(record, onChanged) {
   const renderCurrentPreview = async () => {
     previewImgBox.textContent = '';
     currentPreviewSrc = '';
+    currentPreviewFallback = '';
     currentPreviewCap = '';
-    const stored = await getPortrait(record.id);
+    const latestRec = getStore().records?.[record.id] || record;
+    const meta = latestRec.portraitMeta || null;
+    const stored = meta?.mode === 'url' ? null : await getPortrait(record.id);
+
     if (stored?.dataUrl) {
       const img = document.createElement('img');
       img.src = stored.dataUrl;
-      img.alt = record.name;
+      img.alt = latestRec.name;
       previewImgBox.appendChild(img);
-      currentPreviewSrc = stored.dataUrl;
-      currentPreviewCap = `${record.name} · ${fmtBytes(stored.sizeBytes)} (${stored.sourceLabel || '本地压缩'})`;
-      sizeNote.textContent = `本地 IndexedDB 轻量化存储 · ${fmtBytes(stored.sizeBytes)} · 来源：${stored.sourceLabel || '压缩'}（点左侧立绘可大图鉴赏）`;
+      // Everyday preview uses compressed WebP; Lightbox opens HD originUrl if available!
+      currentPreviewSrc = meta?.originUrl || stored.dataUrl;
+      currentPreviewFallback = stored.dataUrl;
+      currentPreviewCap = `${latestRec.name} · 压缩版 ${fmtBytes(stored.sizeBytes)} (${stored.sourceLabel || '本地压缩'})`;
+      sizeNote.textContent = `本地压缩存储 · ${fmtBytes(stored.sizeBytes)} · 来源：${stored.sourceLabel || '压缩'}${meta?.originUrl ? '（点大图鉴赏可看原图）' : '（点左侧立绘可大图鉴赏）'}`;
       viewCurBtn.disabled = false;
-    } else if (record.portraitMeta?.mode === 'url' && record.portraitMeta.url) {
+    } else if (meta?.mode === 'url' && meta.url) {
       const img = document.createElement('img');
-      img.src = record.portraitMeta.url;
-      img.alt = record.name;
+      img.referrerPolicy = 'no-referrer';
+      img.src = meta.url;
+      img.alt = latestRec.name;
       previewImgBox.appendChild(img);
-      currentPreviewSrc = record.portraitMeta.url;
-      currentPreviewCap = `${record.name} · 外链 (${record.portraitMeta.source || '网络'})`;
-      sizeNote.textContent = `轻量外链模式（0 本地占用）· 来源：${record.portraitMeta.source || '网络'}`;
+      currentPreviewSrc = meta.originUrl || meta.url;
+      currentPreviewFallback = meta.url;
+      currentPreviewCap = `${latestRec.name} · 外链 (${meta.source || '网络'})`;
+      sizeNote.textContent = `轻量外链模式（0 本地占用）· 来源：${meta.source || '网络'}`;
       viewCurBtn.disabled = false;
     } else {
       previewImgBox.textContent = '暂无';
-      sizeNote.textContent = '尚未设置立绘。可直接从萌娘百科 / Fandom / Bangumi / AniList 抓取，或选相册图片压缩至 ~25KB WebP。';
+      sizeNote.textContent = '尚未设置立绘。可直接从 Bing 智能图搜 / 萌娘百科 / Bangumi / AniList 抓取，或选相册图片压缩至 ~25KB WebP。';
       viewCurBtn.disabled = true;
     }
   };
   renderCurrentPreview();
 
-  const applyBlobOrUrl = async (src, label) => {
+  const applyBlobOrUrl = async (src, label, originUrl = '') => {
+    const resolvedOrigin = originUrl || (typeof src === 'string' && /^https?:\/\//i.test(src) ? src : '');
     return runWithStatus(`压缩保存立绘「${record.name}」`, async () => {
       try {
         const comp = await compressImageToDataUrl(src, {
@@ -352,19 +379,30 @@ export function openPortraitModal(record, onChanged) {
         });
         await putPortrait(record.id, comp.dataUrl, comp.sizeBytes, label);
         const { record: updated } = upsertRecord(
-          { ...record, id: record.id, portraitMeta: { mode: 'idb', sizeBytes: comp.sizeBytes, source: label } },
+          {
+            ...record,
+            id: record.id,
+            portraitMeta: { mode: 'idb', sizeBytes: comp.sizeBytes, source: label, originUrl: resolvedOrigin }
+          },
           { pushHistory: false }
         );
         Object.assign(record, updated);
         await renderCurrentPreview();
-        showToast(`立绘已压缩入库：${comp.width}×${comp.height}，仅占 ${fmtBytes(comp.sizeBytes)}`, 'success', {
+        showToast(`立绘已更换并压缩入库：${comp.width}×${comp.height}（${fmtBytes(comp.sizeBytes)}）${resolvedOrigin ? '，鉴赏可看原图' : ''}`, 'success', {
           logAction: `保存立绘「${record.name}」`
         });
         if (onChanged) onChanged();
+        if (activeRefresh) activeRefresh();
       } catch (err) {
         if (typeof src === 'string' && /^https?:\/\//i.test(src)) {
+          // Critical: purge any old IndexedDB portrait so it never shadows the newly chosen URL!
+          await deletePortrait(record.id);
           const { record: updated } = upsertRecord(
-            { ...record, id: record.id, portraitMeta: { mode: 'url', url: src, source: label } },
+            {
+              ...record,
+              id: record.id,
+              portraitMeta: { mode: 'url', url: src, originUrl: resolvedOrigin || src, source: label }
+            },
             { pushHistory: false }
           );
           Object.assign(record, updated);
@@ -373,6 +411,7 @@ export function openPortraitModal(record, onChanged) {
             logAction: `外链保存立绘「${record.name}」`
           });
           if (onChanged) onChanged();
+          if (activeRefresh) activeRefresh();
         } else {
           throw err;
         }
@@ -488,9 +527,10 @@ export function openPortraitModal(record, onChanged) {
         im.addEventListener('click', () => {
           openPortraitLightbox({
             src: item.fullUrl || item.url,
+            fallbackSrc: item.url,
             caption: `${item.source} · ${item.title}`,
             actionLabel: '选用并压缩入库',
-            onAction: () => applyBlobOrUrl(item.fullUrl || item.url, item.source)
+            onAction: () => applyBlobOrUrl(item.url, item.source, item.fullUrl || item.url)
           });
         });
 
@@ -501,14 +541,15 @@ export function openPortraitModal(record, onChanged) {
         viewBtn.addEventListener('click', () => {
           openPortraitLightbox({
             src: item.fullUrl || item.url,
+            fallbackSrc: item.url,
             caption: `${item.source} · ${item.title}`,
             actionLabel: '选用并压缩入库',
-            onAction: () => applyBlobOrUrl(item.fullUrl || item.url, item.source)
+            onAction: () => applyBlobOrUrl(item.url, item.source, item.fullUrl || item.url)
           });
         });
         const useBtn = el('button', 'cv-btn cv-btn-primary', '选用');
         useBtn.type = 'button';
-        useBtn.addEventListener('click', () => applyBlobOrUrl(item.url, item.source));
+        useBtn.addEventListener('click', () => applyBlobOrUrl(item.url, item.source, item.fullUrl || item.url));
         acts.append(viewBtn, useBtn);
 
         card.append(im, cap, acts);
@@ -868,7 +909,7 @@ export function openVaultModal(initialTab = 'library') {
 
   const header = el('div', 'cv-header');
   const titleWrap = el('div', 'cv-title');
-  titleWrap.append(el('span', '', '万界角色档案库'), el('span', 'cv-badge-ver', 'v1.3 独立版'));
+  titleWrap.append(el('span', '', '万界角色档案库'), el('span', 'cv-badge-ver', 'v1.3.1 独立版'));
   const closeBtn = el('button', 'cv-btn cv-btn-sm', '关闭');
   closeBtn.type = 'button';
   header.append(titleWrap, closeBtn);
@@ -1063,12 +1104,14 @@ export function openVaultModal(initialTab = 'library') {
       }
 
       const avatarBox = el('div', 'cv-avatar-box', rec.name.slice(0, 2));
-      avatarBox.title = '点击大图鉴赏或设置立绘';
-      let avatarSrc = '';
+      avatarBox.title = '点击大图鉴赏（看原图）或设置立绘';
+      let avatarThumbSrc = '';
+      let avatarOriginSrc = '';
       avatarBox.addEventListener('click', () => {
-        if (avatarSrc) {
+        if (avatarOriginSrc || avatarThumbSrc) {
           openPortraitLightbox({
-            src: avatarSrc,
+            src: avatarOriginSrc || avatarThumbSrc,
+            fallbackSrc: avatarThumbSrc,
             caption: `${rec.name}${rec.work ? ` · ${rec.work}` : ''}`,
             actionLabel: '更换 / 重搜立绘',
             onAction: () => openPortraitModal(rec, () => renderAll())
@@ -1078,18 +1121,22 @@ export function openVaultModal(initialTab = 'library') {
         }
       });
 
-      getPortrait(rec.id).then((p) => {
+      const isUrlMode = rec.portraitMeta?.mode === 'url' && Boolean(rec.portraitMeta?.url);
+      (isUrlMode ? Promise.resolve(null) : getPortrait(rec.id)).then((p) => {
         if (p?.dataUrl) {
-          avatarSrc = p.dataUrl;
+          avatarThumbSrc = p.dataUrl;
+          avatarOriginSrc = rec.portraitMeta?.originUrl || p.dataUrl;
           avatarBox.textContent = '';
           const im = document.createElement('img');
           im.src = p.dataUrl;
           im.alt = rec.name;
           avatarBox.appendChild(im);
         } else if (rec.portraitMeta?.mode === 'url' && rec.portraitMeta.url) {
-          avatarSrc = rec.portraitMeta.url;
+          avatarThumbSrc = rec.portraitMeta.url;
+          avatarOriginSrc = rec.portraitMeta.originUrl || rec.portraitMeta.url;
           avatarBox.textContent = '';
           const im = document.createElement('img');
+          im.referrerPolicy = 'no-referrer';
           im.src = rec.portraitMeta.url;
           im.alt = rec.name;
           avatarBox.appendChild(im);
