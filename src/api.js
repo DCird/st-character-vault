@@ -356,8 +356,9 @@ export async function scanChatCharactersInRange({
 // 2. Moegirl (萌娘百科) + Smart-filtered Bangumi (Chinese/domestic anime & games)
 // 3. Optional Serper.dev Google Images (if user configured free API key)
 // ========================
-async function resolveDanbooruCharacterTag(rawQuery, workHint = '', ratingMode = 'safe') {
+async function resolveDanbooruCharacterTag(rawQuery, pureName = '', workHint = '', ratingMode = 'safe') {
   const q = rawQuery.trim();
+  const baseName = (pureName || q).trim();
   if (!q) return null;
   const words = q.toLowerCase().split(/\s+/).filter(Boolean);
   const workWords = String(workHint || '')
@@ -395,24 +396,29 @@ async function resolveDanbooruCharacterTag(rawQuery, workHint = '', ratingMode =
   }
 
   const charTagCandidates = new Map();
+  const probes = Array.from(new Set([q, baseName].filter(Boolean)));
 
-  try {
-    const ac = await fetchDanbooruJson(
-      `/autocomplete.json?search[query]=${encodeURIComponent(q)}&search[type]=tag_query&limit=10`,
-      ratingMode,
-      4500
-    );
-    for (const item of Array.isArray(ac) ? ac : []) {
-      if (item?.category === 4 && item?.value) {
-        charTagCandidates.set(item.value, item.post_count || 1);
+  for (const term of probes) {
+    if (charTagCandidates.size > 0) break;
+    try {
+      const ac = await fetchDanbooruJson(
+        `/autocomplete.json?search[query]=${encodeURIComponent(term)}&search[type]=tag_query&limit=10`,
+        ratingMode,
+        4500
+      );
+      for (const item of Array.isArray(ac) ? ac : []) {
+        if (item?.category === 4 && item?.value) {
+          charTagCandidates.set(item.value, item.post_count || 1);
+        }
       }
-    }
-  } catch (_) {}
+    } catch (_) {}
+  }
 
-  if (charTagCandidates.size === 0) {
+  for (const term of probes) {
+    if (charTagCandidates.size > 0) break;
     try {
       const wikis = await fetchDanbooruJson(
-        `/wiki_pages.json?search[other_names_match]=*${encodeURIComponent(q)}*&limit=10`,
+        `/wiki_pages.json?search[other_names_match]=*${encodeURIComponent(term)}*&limit=10`,
         ratingMode,
         5000
       );
@@ -443,8 +449,8 @@ async function resolveDanbooruCharacterTag(rawQuery, workHint = '', ratingMode =
   return sorted[0][0];
 }
 
-async function searchDanbooru(rawQuery, workHint = '', ratingMode = 'safe') {
-  const charTag = await resolveDanbooruCharacterTag(rawQuery, workHint, ratingMode);
+async function searchDanbooru(rawQuery, pureName = '', workHint = '', ratingMode = 'safe') {
+  const charTag = await resolveDanbooruCharacterTag(rawQuery, pureName, workHint, ratingMode);
   if (!charTag) return { tag: null, items: [] };
 
   const posts = await fetchDanbooruJson(
@@ -632,7 +638,7 @@ export async function searchPortraitsOnline({ name, work = '', explicitQuery = '
   if (!rawQuery) return { queryUsed: '', resolvedTag: null, items: [] };
 
   const [danRes, fandomRes, moeRes, bgmRes, serperRes] = await Promise.all([
-    searchDanbooru(rawQuery, workHint, mode).catch(() => ({ tag: null, items: [] })),
+    searchDanbooru(rawQuery, pureName, workHint, mode).catch(() => ({ tag: null, items: [] })),
     searchFandomWiki(pureName, workHint).catch(() => []),
     searchMoegirl(explicitQuery || name).catch(() => []),
     searchBangumiSmart(pureName, workHint).catch(() => []),
