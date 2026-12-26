@@ -9,7 +9,7 @@ import {
   recordChatWorldbookBinding,
   removeChatWorldbookBinding,
   upsertRecord
-} from './storage.js';
+} from './src/storage.js';
 import {
   getCurrentChatWorldbookNameSafe,
   getSyncedNameSet,
@@ -18,10 +18,10 @@ import {
   isCharacterPrimaryWorldbook,
   syncProtocolEntryToChatWorldbook,
   syncRecordToChatWorldbook
-} from './worldbook.js';
-import { decorateProtocolBlocksInDom, parseArchiveBlocksFromText } from './protocol.js';
-import { mountFloatingButton, unmountFloatingButton } from './fab.js';
-import { addLog } from './logger.js';
+} from './src/worldbook.js';
+import { decorateProtocolBlocksInDom, parseArchiveBlocksFromText } from './src/protocol.js';
+import { mountFloatingButton, unmountFloatingButton } from './src/fab.js';
+import { addLog } from './src/logger.js';
 import {
   closeVaultModal,
   openDeleteChatWorldbookConfirmModal,
@@ -30,7 +30,7 @@ import {
   openVaultModalForRecord,
   showToast,
   tryAutoFetchPortraitForRecord
-} from './ui.js';
+} from './src/ui.js';
 
 const MENU_ITEM_ID = 'cv-ext-menu-item';
 
