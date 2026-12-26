@@ -1,13 +1,108 @@
-import { getSTContext, getStore, listRecords } from './src/storage.js';
-import { getSyncedNameSet, hasWorldbookWriteCapability, syncRecordToChatWorldbook } from './src/worldbook.js';
-import { closeVaultModal, openVaultModal, showToast } from './src/ui.js';
+import {
+  countOtherBindingsUsingWorldbook,
+  findRecordByName,
+  getChatWorldbookBinding,
+  getSTContext,
+  getStore,
+  listRecords,
+  normalizeChatKey,
+  recordChatWorldbookBinding,
+  removeChatWorldbookBinding,
+  upsertRecord
+} from './storage.js';
+import {
+  getCurrentChatWorldbookNameSafe,
+  getSyncedNameSet,
+  hasWorldbookWriteCapability,
+  inspectWorldbookSummary,
+  isCharacterPrimaryWorldbook,
+  syncProtocolEntryToChatWorldbook,
+  syncRecordToChatWorldbook
+} from './worldbook.js';
+import { decorateProtocolBlocksInDom, parseArchiveBlocksFromText } from './protocol.js';
+import { mountFloatingButton, unmountFloatingButton } from './fab.js';
+import { addLog } from './logger.js';
+import {
+  closeVaultModal,
+  openDeleteChatWorldbookConfirmModal,
+  openEditorModal,
+  openVaultModal,
+  openVaultModalForRecord,
+  showToast,
+  tryAutoFetchPortraitForRecord
+} from './ui.js';
 
 const MENU_ITEM_ID = 'cv-ext-menu-item';
-const FAB_ID = 'cv-floating-btn';
 
 let isMounted = false;
 let menuObserver = null;
+let protocolBindTimer = null;
 const eventCleanups = [];
+const processedBlockKeys = new Set();
+let lastActiveChat = { chatId: '', wbName: '', charName: '' };
+
+function snapshotCurrentChatBinding() {
+  const ctx = getSTContext();
+  const chatId = normalizeChatKey(ctx?.chatId || '');
+  if (!chatId) return;
+  const charName = ctx?.name2 || ctx?.characters?.[ctx?.characterId]?.name || '';
+  const wbName = getCurrentChatWorldbookNameSafe();
+  lastActiveChat = { chatId, wbName: wbName || (lastActiveChat.chatId === chatId ? lastActiveChat.wbName : ''), charName };
+  if (wbName && !isCharacterPrimaryWorldbook(wbName)) {
+    recordChatWorldbookBinding(chatId, wbName, charName);
+  }
+}
+
+async function handleChatDeletedPrompt(deletedChatArg) {
+  const store = getStore();
+  if (store.promptDeleteChatWorldbookOnChatDelete === false) return;
+
+  const rawArg = typeof deletedChatArg === 'string' ? deletedChatArg : (deletedChatArg?.chatId || deletedChatArg?.file_name || '');
+  const deletedKey = normalizeChatKey(rawArg) || lastActiveChat.chatId;
+  if (!deletedKey) return;
+
+  const saved = getChatWorldbookBinding(deletedKey);
+  const wbName =
+    saved?.wbName ||
+    (lastActiveChat.chatId === deletedKey ? lastActiveChat.wbName : '');
+  const charName =
+    saved?.charName ||
+    (lastActiveChat.chatId === deletedKey ? lastActiveChat.charName : '');
+
+  if (!wbName) return;
+
+  // Hard safety guardrail: NEVER offer to delete a character card's primary/additional worldbook!
+  if (isCharacterPrimaryWorldbook(wbName)) {
+    addLog('info', `跳过删除询问「${wbName}」`, '检测到该世界书属于角色卡绑定世界书，已自动保护');
+    removeChatWorldbookBinding(deletedKey);
+    return;
+  }
+
+  const summary = await inspectWorldbookSummary(wbName);
+  if (!summary.exists) {
+    removeChatWorldbookBinding(deletedKey);
+    return;
+  }
+
+  const sharedCount = countOtherBindingsUsingWorldbook(wbName, deletedKey);
+  addLog('info', `检测到聊天已删除「${deletedKey}」`, `发现关联聊天世界书「${wbName}」，已弹窗等待用户明确确认`);
+
+  openDeleteChatWorldbookConfirmModal({
+    chatId: deletedKey,
+    wbName,
+    charName,
+    summary,
+    sharedCount,
+    onDeleted: () => {
+      removeChatWorldbookBinding(deletedKey);
+      if (lastActiveChat.chatId === deletedKey) lastActiveChat = { chatId: '', wbName: '', charName: '' };
+    },
+    onKept: () => {
+      // Remove stale chat key only, keep the worldbook untouched
+      removeChatWorldbookBinding(deletedKey);
+    }
+  });
+}
 
 function mountWandMenuEntry() {
   const menu = document.getElementById('extensionsMenu');
@@ -37,19 +132,101 @@ function mountWandMenuEntry() {
   return true;
 }
 
-function mountFloatingButton() {
-  if (document.getElementById(FAB_ID)) return;
+function scheduleEnsureProtocolBound(delayMs = 800) {
+  if (protocolBindTimer) clearTimeout(protocolBindTimer);
+  protocolBindTimer = setTimeout(async () => {
+    const store = getStore();
+    if (!store.autoBindProtocolWorldbook || !hasWorldbookWriteCapability()) return;
+    const ctx = getSTContext();
+    if (!ctx?.chat?.length && !ctx?.characterId) return;
+    try {
+      const res = await syncProtocolEntryToChatWorldbook(store.defaultTemplate || 'nsfw_harem');
+      snapshotCurrentChatBinding();
+      if (res?.created || res?.updated) {
+        addLog('info', '自动绑定建档协议世界书', `已写入当前聊天世界书「${res.wbName}」`);
+      }
+    } catch (err) {
+      addLog('error', '自动绑定建档协议失败', err.message || String(err));
+    }
+  }, delayMs);
+}
+
+function scheduleDecorateDom() {
+  setTimeout(() => {
+    decorateProtocolBlocksInDom((charName) => openVaultModalForRecord(charName));
+  }, 120);
+}
+
+async function handleAutoArchiveFromLatestReply() {
+  const ctx = getSTContext();
+  const chat = Array.isArray(ctx?.chat) ? ctx.chat : [];
+  if (!chat.length) return;
+
+  // Inspect latest AI message
+  let targetIdx = -1;
+  for (let i = chat.length - 1; i >= Math.max(0, chat.length - 2); i--) {
+    if (chat[i] && !chat[i].is_user && String(chat[i].mes || '').includes('cv_archive_')) {
+      targetIdx = i;
+      break;
+    }
+  }
+  if (targetIdx < 0) return;
+
+  const rawMes = String(chat[targetIdx].mes || '');
+  const blocks = parseArchiveBlocksFromText(rawMes);
+  if (!blocks.length) return;
+
   const store = getStore();
-  const fab = document.createElement('button');
-  fab.id = FAB_ID;
-  fab.type = 'button';
-  fab.className = 'cv-fab';
-  fab.title = '打开万界角色档案库';
-  fab.setAttribute('aria-label', '打开万界角色档案库');
-  fab.textContent = '档';
-  fab.style.display = store.showFloatingButton ? 'flex' : 'none';
-  fab.addEventListener('click', () => openVaultModal('library'));
-  document.body.appendChild(fab);
+  const archiveMode = store.archiveMode || 'review';
+  const tpl = store.defaultTemplate || 'nsfw_harem';
+
+  for (const blk of blocks) {
+    const dedupKey = `${ctx.chatId || 'chat'}:${targetIdx}:${blk.mode}:${blk.draft.name}:${blk.raw.length}`;
+    if (processedBlockKeys.has(dedupKey)) continue;
+    processedBlockKeys.add(dedupKey);
+
+    const existing = findRecordByName(blk.draft.name);
+    const mergedDraft = {
+      ...blk.draft,
+      template: existing?.template || tpl
+    };
+
+    if (archiveMode === 'auto') {
+      try {
+        const { record, isUpdate } = upsertRecord({ ...mergedDraft, id: existing?.id }, { pushHistory: true });
+        let synced = false;
+        if (hasWorldbookWriteCapability()) {
+          try {
+            await syncRecordToChatWorldbook(record);
+            synced = true;
+          } catch (e) {
+            addLog('error', `自动收录同步世界书失败「${record.name}」`, e.message || String(e));
+          }
+        }
+        if (!isUpdate && store.autoFetchPortrait && !record.portraitMeta) {
+          tryAutoFetchPortraitForRecord(record).catch(() => {});
+        }
+        showToast(
+          `✦ 自动侦测收录：已${isUpdate ? '更新' : '建档'}「${record.name}」${synced ? '并同步聊天世界书' : ''}`,
+          'success',
+          { logAction: '自动协议建档' }
+        );
+      } catch (err) {
+        addLog('error', `自动收录「${blk.draft.name}」失败`, err.message || String(err));
+      }
+    } else {
+      addLog('info', `侦测到自动建档块「${blk.draft.name}」`, '已按验收模式弹出确认编辑界面');
+      openEditorModal(
+        { ...mergedDraft, id: existing?.id || '', history: existing?.history || [] },
+        {
+          title: existing
+            ? `自动侦测到角色演进更新（旧值对比）· ${mergedDraft.name}`
+            : `自动侦测到新角色建档（请确认入库）· ${mergedDraft.name}`,
+          diffFrom: existing || null
+        }
+      );
+    }
+  }
 }
 
 async function handleAutoSyncOnMessage() {
@@ -91,19 +268,55 @@ function attachHostEvents() {
   const evTypes = ctx?.eventTypes || ctx?.event_types;
   if (!evSource || typeof evSource.on !== 'function' || !evTypes) return;
 
-  const watchEvents = [evTypes.MESSAGE_RECEIVED, evTypes.MESSAGE_SENT].filter(Boolean);
-  for (const evName of watchEvents) {
-    const handler = () => {
-      handleAutoSyncOnMessage().catch(() => {});
-    };
-    evSource.on(evName, handler);
+  const bind = (evName, fn) => {
+    if (!evName) return;
+    evSource.on(evName, fn);
     eventCleanups.push(() => {
       try {
-        if (typeof evSource.removeListener === 'function') evSource.removeListener(evName, handler);
-        else if (typeof evSource.off === 'function') evSource.off(evName, handler);
+        if (typeof evSource.removeListener === 'function') evSource.removeListener(evName, fn);
+        else if (typeof evSource.off === 'function') evSource.off(evName, fn);
       } catch (_) {}
     });
-  }
+  };
+
+  bind(evTypes.MESSAGE_RECEIVED, () => {
+    snapshotCurrentChatBinding();
+    handleAutoArchiveFromLatestReply().catch(() => {});
+    handleAutoSyncOnMessage().catch(() => {});
+    scheduleDecorateDom();
+  });
+
+  bind(evTypes.MESSAGE_SENT, () => {
+    snapshotCurrentChatBinding();
+    scheduleEnsureProtocolBound(200);
+    handleAutoSyncOnMessage().catch(() => {});
+  });
+
+  bind(evTypes.CHARACTER_MESSAGE_RENDERED, () => {
+    scheduleDecorateDom();
+  });
+
+  bind(evTypes.CHAT_CHANGED, () => {
+    setTimeout(() => snapshotCurrentChatBinding(), 350);
+    scheduleEnsureProtocolBound(900);
+    scheduleDecorateDom();
+  });
+
+  bind(evTypes.WORLDINFO_UPDATED, () => {
+    snapshotCurrentChatBinding();
+  });
+
+  bind(evTypes.CHAT_DELETED, (chatId) => {
+    handleChatDeletedPrompt(chatId).catch((err) => {
+      addLog('error', '检测已删聊天世界书异常', err.message || String(err));
+    });
+  });
+
+  bind(evTypes.GROUP_CHAT_DELETED, (chatId) => {
+    handleChatDeletedPrompt(chatId).catch((err) => {
+      addLog('error', '检测已删群聊世界书异常', err.message || String(err));
+    });
+  });
 }
 
 function initExtension() {
@@ -111,7 +324,7 @@ function initExtension() {
   isMounted = true;
 
   getStore();
-  mountFloatingButton();
+  mountFloatingButton(() => openVaultModal('library'));
   if (!mountWandMenuEntry() && typeof MutationObserver !== 'undefined') {
     menuObserver = new MutationObserver(() => {
       if (mountWandMenuEntry() && menuObserver) {
@@ -122,11 +335,18 @@ function initExtension() {
     menuObserver.observe(document.body, { childList: true, subtree: true });
   }
   attachHostEvents();
+  setTimeout(() => snapshotCurrentChatBinding(), 600);
+  scheduleEnsureProtocolBound(1200);
+  scheduleDecorateDom();
 }
 
 function teardownExtension() {
   isMounted = false;
   closeVaultModal();
+  if (protocolBindTimer) {
+    clearTimeout(protocolBindTimer);
+    protocolBindTimer = null;
+  }
   if (menuObserver) {
     menuObserver.disconnect();
     menuObserver = null;
@@ -138,14 +358,13 @@ function teardownExtension() {
     } catch (_) {}
   }
   document.getElementById(MENU_ITEM_ID)?.remove();
-  document.getElementById(FAB_ID)?.remove();
+  unmountFloatingButton();
+  document.getElementById('cv-del-wb-confirm-overlay')?.remove();
   document.getElementById('cv-toast-box')?.remove();
 }
 
 // Standard SillyTavern manifest lifecycle hooks
-export function activate() {
-  // Synchronous boot hook only; actual DOM setup runs after DOM ready
-}
+export function activate() {}
 
 export function enable() {
   initExtension();

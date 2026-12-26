@@ -342,57 +342,262 @@ export async function scanChatCharactersInRange({
 }
 
 // ========================
-// v1.3 Zero-403 Verified CORS Portrait Engine (with Pagination / Next Batch)
+// v1.4 High-Aesthetic 7-Source Verified CORS Portrait Engine
 // Verified HTTP 200 + CORS Image CDNs:
-//   1. Bing Smart Image CDN (tse1..4.mm.bing.net/th) — universal anime/game/donghua/western art, ACAO=*
-//   2. Moegirl (mzh.moegirl.org.cn opensearch + pageimages -> storage.moegirl.org.cn) — ACAO echo
-//   3. Bangumi (lain.bgm.tv) — work-weighted + offset pagination, ACAO=*
-//   4. AniList (s4.anilist.co) — page pagination, ACAO echo
-//   5. Optional Serper.dev Google Images (if user configured free key)
+//   1. Fandom Official Wikis via i0.wp.com CDN (static.wikia.nocookie.net -> i0.wp.com, ACAO=*)
+//   2. Bing High-Aesthetic Image Search (natural aspect ratio, no head-chopping c=7, ACAO=*)
+//   3. Moegirl (mzh.moegirl.org.cn opensearch + pageimages -> storage.moegirl.org.cn)
+//   4. VNDB Visual Novel Portraits (api.vndb.org -> i0.wp.com/t.vndb.org, ACAO=*)
+//   5. Bangumi (lain.bgm.tv, work-weighted + pagination, ACAO=*)
+//   6. AniList (s4.anilist.co, filtered against CN mismatch junk)
+//   7. ZH/EN Wikipedia High-Res Character Images (origin=*, upload.wikimedia.org ACAO=*)
+//   8. Optional Serper.dev Google Images (if user configured free key)
 // ========================
-const BING_STYLE_BATCHES = [
+const FANDOM_WORK_MAP = [
+  [/哈利\s*[·.]?\s*波特|harry\s*potter/i, 'harrypotter'],
+  [/血源|bloodborne/i, 'bloodborne'],
+  [/赛博朋克|边缘行者|cyberpunk|edgerunners/i, 'cyberpunk'],
+  [/博德之门|baldur/i, 'baldursgate'],
+  [/艾尔登法环|elden\s*ring/i, 'eldenring'],
+  [/黑暗之魂|dark\s*souls/i, 'darksouls'],
+  [/只狼|sekiro/i, 'sekiroshadowsdietwice'],
+  [/巫师|猎魔人|witcher/i, 'witcher'],
+  [/尼尔|nier/i, 'nier'],
+  [/原神|genshin/i, 'genshin-impact'],
+  [/星穹铁道|star\s*rail/i, 'honkai-star-rail'],
+  [/绝区零|zenless/i, 'zenless-zone-zero'],
+  [/鸣潮|wuthering/i, 'wutheringwaves'],
+  [/崩坏3|honkai\s*impact/i, 'honkaiimpact3'],
+  [/fate|型月|月姬/i, 'typemoon'],
+  [/明日方舟|arknights/i, 'arknights'],
+  [/碧蓝档案|blue\s*archive/i, 'bluearchive'],
+  [/碧蓝航线|azur\s*lane/i, 'azurlane'],
+  [/生化危机|resident\s*evil/i, 'residentevil'],
+  [/最终幻想|final\s*fantasy/i, 'finalfantasy'],
+  [/女神异闻录|persona/i, 'megamitensei'],
+  [/猎天使魔女|bayonetta/i, 'bayonetta'],
+  [/漫威|复仇者|marvel/i, 'marvel'],
+  [/dc|蝙蝠侠|超人/i, 'dc'],
+  [/英雄联盟|lol|league\s*of\s*legends/i, 'leagueoflegends'],
+  [/守望先锋|overwatch/i, 'overwatch'],
+  [/剑星|stellar\s*blade/i, 'stellarblade'],
+  [/葬送的芙莉莲|frieren/i, 'frieren'],
+  [/咒术回战|jujutsu/i, 'jujutsu-kaisen'],
+  [/链锯人|电锯人|chainsaw/i, 'chainsaw-man'],
+  [/鬼灭之刃|demon\s*slayer/i, 'kimetsu-no-yaiba'],
+  [/进击的巨人|attack\s*on\s*titan/i, 'attackontitan'],
+  [/海贼王|one\s*piece/i, 'onepiece'],
+  [/火影|naruto/i, 'naruto'],
+  [/overlord|骨王/i, 'overlordmaruyama'],
+  [/权力的游戏|冰与火|game\s*of\s*thrones/i, 'gameofthrones'],
+  [/魔兽|warcraft/i, 'wowpedia'],
+  [/精灵宝可梦|宝可梦|pokemon/i, 'pokemon']
+];
+
+const REALISTIC_WORK_RE = /哈利\s*[·.]?\s*波特|harry\s*potter|血源|bloodborne|巫师|猎魔人|witcher|博德之门|baldur|艾尔登法环|elden|生化危机|resident|漫威|marvel|dc|权力的游戏|冰与火|thrones|黑暗之魂|魔兽|电影|美剧|英剧/i;
+
+const CN_TO_EN_CHAR_HINTS = [
+  [/赫敏/, 'Hermione Granger'],
+  [/露西/, 'Lucy'],
+  [/玛丽亚/, 'Lady Maria'],
+  [/阿尔托莉雅|呆毛王/, 'Artoria Pendragon'],
+  [/蒂法/, 'Tifa Lockhart'],
+  [/爱丽丝/, 'Aerith Gainsborough'],
+  [/芙莉莲/, 'Frieren'],
+  [/玛奇玛/, 'Makima'],
+  [/雷电将军/, 'Raiden Shogun'],
+  [/芙宁娜/, 'Furina'],
+  [/阮梅|阮·梅/, 'Ruan Mei'],
+  [/黄泉/, 'Acheron'],
+  [/流萤/, 'Firefly'],
+  [/叶奈法/, 'Yennefer'],
+  [/希里/, 'Ciri'],
+  [/影心/, 'Shadowheart'],
+  [/艾达王|艾达·王/, 'Ada Wong'],
+  [/吉尔/, 'Jill Valentine'],
+  [/八尺夫人|蒂米特雷斯库/, 'Alcina Dimitrescu']
+];
+
+function toPhotonUrl(rawUrl, width = 0) {
+  const clean = String(rawUrl || '')
+    .replace(/^https?:\/\//i, '')
+    .replace(/\/revision\/latest.*$/i, '');
+  if (!clean) return '';
+  return `https://i0.wp.com/${clean}${width ? `?w=${width}` : ''}`;
+}
+
+function resolveFandomSlug(workHint, fullQuery) {
+  const combined = `${workHint || ''} ${fullQuery || ''}`;
+  for (const [re, slug] of FANDOM_WORK_MAP) {
+    if (re.test(combined)) return slug;
+  }
+  const clean = String(workHint || '')
+    .toLowerCase()
+    .trim()
+    .replace(/[^a-z0-9]+/g, '');
+  return clean.length >= 3 ? clean : '';
+}
+
+function getEnglishCharHint(charName) {
+  const s = String(charName || '').trim();
+  if (!s) return '';
+  if (/^[A-Za-z0-9\s.'\-]+$/.test(s)) return s;
+  for (const [re, en] of CN_TO_EN_CHAR_HINTS) {
+    if (re.test(s)) return en;
+  }
+  return s;
+}
+
+const BING_ANIME_BATCHES = [
   [
-    { suffix: '立绘', label: '立绘' },
+    { suffix: '官方立绘', label: '官方立绘' },
+    { suffix: 'pixiv 插画', label: 'Pixiv精绘' },
     { suffix: 'official art', label: '官方原画' },
-    { suffix: '插画', label: '精选插画' },
-    { suffix: 'pixiv', label: '画师同人' }
+    { suffix: 'anime portrait', label: '高清插画' }
   ],
   [
-    { suffix: 'wallpaper', label: '高清壁纸' },
-    { suffix: 'fanart', label: '精美二创' },
-    { suffix: 'character portrait', label: '角色肖像' },
-    { suffix: 'concept art', label: '设定原画' }
+    { suffix: '立绘 原画', label: '原画立绘' },
+    { suffix: 'fanart masterpiece', label: '高赞二创' },
+    { suffix: '竖屏壁纸 高清', label: '竖屏壁纸' },
+    { suffix: 'concept art character', label: '设定原画' }
   ],
   [
-    { suffix: '二次元', label: '二次元图' },
-    { suffix: 'anime art', label: '动画风格' },
-    { suffix: '角色图', label: '角色全图' },
-    { suffix: 'illustration', label: '艺术插图' }
-  ],
-  [
-    { suffix: 'full body art', label: '全身立绘' },
-    { suffix: '官方图', label: '官方视觉' },
-    { suffix: 'cg', label: '游戏CG' },
-    { suffix: 'hd art', label: '高清同人' }
+    { suffix: '全身立绘', label: '全身立绘' },
+    { suffix: 'artstation illustration', label: '精品手绘' },
+    { suffix: '同人精绘', label: '同人精绘' },
+    { suffix: 'official cg art', label: '官方CG' }
   ]
 ];
 
-function searchBingSmart(rawQuery, page = 1) {
+const BING_REALISTIC_BATCHES = [
+  [
+    { suffix: 'official portrait hd', label: '官方肖像' },
+    { suffix: 'concept art character', label: '官方设定图' },
+    { suffix: 'artstation character art', label: 'ArtStation精绘' },
+    { suffix: 'digital painting portrait', label: '厚涂插画' }
+  ],
+  [
+    { suffix: '高清剧照 人物', label: '高清剧照' },
+    { suffix: 'fanart illustration', label: '高赞同人' },
+    { suffix: 'character wallpaper hd', label: '高清壁纸' },
+    { suffix: 'promotional art', label: '官方宣传图' }
+  ],
+  [
+    { suffix: 'character art', label: '角色原画' },
+    { suffix: 'fantasy art portrait', label: '艺术肖像' },
+    { suffix: 'official artwork', label: '官方画集' },
+    { suffix: '立绘 插画', label: '中文插画' }
+  ]
+];
+
+function searchBingSmart(rawQuery, workHint = '', page = 1) {
   const clean = String(rawQuery || '').trim();
   if (!clean) return [];
-  const batchIdx = (Math.max(1, page) - 1) % BING_STYLE_BATCHES.length;
-  const styles = BING_STYLE_BATCHES[batchIdx];
+  const isRealistic = REALISTIC_WORK_RE.test(`${workHint} ${clean}`);
+  const batches = isRealistic ? BING_REALISTIC_BATCHES : BING_ANIME_BATCHES;
+  const batchIdx = (Math.max(1, page) - 1) % batches.length;
+  const styles = batches[batchIdx];
   const hosts = ['tse1.mm.bing.net', 'tse2.mm.bing.net', 'tse3.mm.bing.net', 'tse4.mm.bing.net'];
   return styles.map((st, idx) => {
     const q = `${clean} ${st.suffix}`;
     const host = hosts[(batchIdx * 2 + idx) % hosts.length];
+    // Omit hard c=7 crop so character faces are never chopped off; keep natural portrait aspect ratio!
     return {
-      url: `https://${host}/th?q=${encodeURIComponent(q)}&w=440&h=620&c=7&rs=1&p=0`,
-      fullUrl: `https://${host}/th?q=${encodeURIComponent(q)}&w=800&h=1120&c=7&rs=1&p=0`,
+      url: `https://${host}/th?q=${encodeURIComponent(q)}&w=540&rs=1&p=0`,
+      fullUrl: `https://${host}/th?q=${encodeURIComponent(q)}&w=1080&rs=1&p=0`,
       title: `${clean} · ${st.label}`,
-      source: 'Bing智能图搜'
+      source: 'Bing高颜值'
     };
   });
+}
+
+async function searchFandomPhoton(charName, workHint = '', fullQuery = '', page = 1) {
+  const slug = resolveFandomSlug(workHint, fullQuery);
+  if (!slug || !charName) return [];
+  const queryTerm = getEnglishCharHint(charName);
+  const offset = Math.max(0, (page - 1) * 4);
+  const url = `https://${slug}.fandom.com/api.php?action=query&generator=search&gsrsearch=${encodeURIComponent(queryTerm)}&gsrlimit=6&gsroffset=${offset}&prop=pageimages&pithumbsize=640&format=json&origin=*`;
+  const json = await fetchJsonWithTimeout(url, {}, 5500);
+  const pages = json?.query?.pages ? Object.values(json.query.pages) : [];
+  const badTitleRe = /disambig|wiki|edition|category|template/i;
+  const badFileRe = /icon|logo|badge|placeholder|banner|\.svg$/i;
+  return pages
+    .map((p) => {
+      const rawSrc = p?.thumbnail?.source || '';
+      const title = p?.title || queryTerm;
+      const fname = rawSrc.replace(/\/revision\/latest.*$/i, '').split('/').pop() || '';
+      if (!rawSrc || badTitleRe.test(title) || badFileRe.test(fname)) return null;
+      const thumb = toPhotonUrl(rawSrc, 560);
+      const full = toPhotonUrl(rawSrc, 0);
+      if (!thumb) return null;
+      return {
+        url: thumb,
+        fullUrl: full,
+        title,
+        source: `Fandom(${slug})`
+      };
+    })
+    .filter(Boolean)
+    .slice(0, 5);
+}
+
+async function searchVndb(charName, page = 1) {
+  const queryTerm = getEnglishCharHint(charName);
+  if (!queryTerm) return [];
+  const json = await fetchJsonWithTimeout(
+    'https://api.vndb.org/kana/character',
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        filters: ['search', '=', queryTerm],
+        fields: 'name,original,image.url',
+        results: 5,
+        page
+      })
+    },
+    5500
+  );
+  const rows = Array.isArray(json?.results) ? json.results : [];
+  return rows
+    .map((c) => {
+      const raw = c?.image?.url || '';
+      if (!raw) return null;
+      return {
+        url: toPhotonUrl(raw, 520),
+        fullUrl: toPhotonUrl(raw, 0),
+        title: c?.original || c?.name || queryTerm,
+        source: 'VNDB立绘'
+      };
+    })
+    .filter(Boolean);
+}
+
+async function searchWikipediaImages(charName, workHint = '', page = 1) {
+  const hasCjk = /[\u4e00-\u9fa5]/.test(`${charName} ${workHint}`);
+  const enHint = getEnglishCharHint(charName);
+  const lang = hasCjk && enHint === charName ? 'zh' : 'en';
+  const q = lang === 'zh' ? (workHint ? `${charName} ${workHint}` : charName) : enHint;
+  const offset = Math.max(0, (page - 1) * 4);
+  const url = `https://${lang}.wikipedia.org/w/api.php?action=query&generator=search&gsrsearch=${encodeURIComponent(q)}&gsrlimit=5&gsroffset=${offset}&prop=pageimages&pithumbsize=560&format=json&origin=*`;
+  const json = await fetchJsonWithTimeout(url, {}, 5500);
+  const pages = json?.query?.pages ? Object.values(json.query.pages) : [];
+  const badFileRe = /logo|flag|icon|map|symbol|coat_of_arms|\.svg$/i;
+  return pages
+    .map((p) => {
+      const src = p?.thumbnail?.source || '';
+      const fname = src.split('/').pop() || '';
+      if (!src || badFileRe.test(fname)) return null;
+      const full = src.replace(/\/\d+px-/, '/1000px-');
+      return {
+        url: src,
+        fullUrl: full,
+        title: p?.title || q,
+        source: lang === 'zh' ? '中文维基' : '英文维基'
+      };
+    })
+    .filter(Boolean)
+    .slice(0, 4);
 }
 
 async function searchMoegirl(charName, workHint = '', page = 1) {
@@ -406,12 +611,10 @@ async function searchMoegirl(charName, workHint = '', page = 1) {
 
   for (const host of hosts) {
     try {
-      // Moegirl allows action=opensearch (list=search is restricted for anonymous callers)
       const osUrl = `https://${host}/api.php?action=opensearch&search=${encodeURIComponent(charName)}&limit=12&format=json&origin=*`;
       const osJson = await fetchJsonWithTimeout(osUrl, {}, 5000);
       const osTitles = Array.isArray(osJson?.[1]) ? osJson[1].filter(Boolean) : [];
 
-      // Rank titles: prefer titles matching workHint or exact character name, skip disambiguation/VA pages
       const scoredTitles = osTitles
         .filter((t) => !/配音演员|声优|消歧义/.test(t))
         .map((t) => {
@@ -433,7 +636,6 @@ async function searchMoegirl(charName, workHint = '', page = 1) {
       const results = [];
       const seen = new Set();
 
-      // 1) Fast main pageimages first (usually the exact official infobox portrait)
       const piUrl = `https://${host}/api.php?action=query&titles=${encodeURIComponent(candidateTitles.join('|'))}&redirects=1&prop=pageimages&pithumbsize=520&format=json&origin=*`;
       const piJson = await fetchJsonWithTimeout(piUrl, {}, 5000);
       for (const p of Object.values(piJson?.query?.pages || {})) {
@@ -449,7 +651,6 @@ async function searchMoegirl(charName, workHint = '', page = 1) {
         });
       }
 
-      // 2) Additional high-res images on top matched page
       const topTitle = candidateTitles[0];
       const imgUrl = `https://${host}/api.php?action=query&titles=${encodeURIComponent(topTitle)}&redirects=1&generator=images&gimlimit=16&prop=imageinfo&iiprop=url|size&iiurlwidth=480&format=json&origin=*`;
       const j = await fetchJsonWithTimeout(imgUrl, {}, 5000);
@@ -463,7 +664,7 @@ async function searchMoegirl(charName, workHint = '', page = 1) {
         if (badFileRe.test(fname)) continue;
         if (!/\.(jpg|jpeg|png|webp)(\?|$)/i.test(fname)) continue;
         seen.add(u);
-        const score = (info.height >= info.width ? 3 : 1) + (fname.toLowerCase().includes(charName.toLowerCase()) ? 3 : 0);
+        const score = (info.height >= info.width ? 3 : 1) + (/立绘|portrait/i.test(fname) ? 4 : 0) + (fname.toLowerCase().includes(charName.toLowerCase()) ? 3 : 0);
         results.push({
           url: u,
           fullUrl: info.url || u,
@@ -522,19 +723,22 @@ async function searchBangumiSmart(charName, workHint = '', page = 1) {
     .filter(Boolean);
 
   const filtered = workTokens.length > 0 ? mapped.filter((x) => x.matchedWork) : mapped;
-  return (filtered.length ? filtered : mapped.slice(0, 2)).slice(0, 6);
+  return (filtered.length ? filtered : mapped.slice(0, 2)).slice(0, 5);
 }
 
-async function searchAniList(query, page = 1) {
-  if (!query) return [];
+async function searchAniList(query, page = 1, explicitMode = false) {
+  const clean = getEnglishCharHint(query);
+  if (!clean) return [];
+  // Avoid AniList returning random unrelated characters when given pure Chinese terms in 'all' mode
+  if (!explicitMode && /^[\u4e00-\u9fa5\s·]+$/.test(clean)) return [];
   const json = await fetchJsonWithTimeout(
     'https://graphql.anilist.co',
     {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        query: 'query($s:String,$p:Int){Page(page:$p,perPage:6){characters(search:$s){name{full native} image{large}}}}',
-        variables: { s: query, p: page }
+        query: 'query($s:String,$p:Int){Page(page:$p,perPage:5){characters(search:$s){name{full native} image{large}}}}',
+        variables: { s: clean, p: page }
       })
     },
     5500
@@ -547,7 +751,7 @@ async function searchAniList(query, page = 1) {
       return {
         url: img,
         fullUrl: img,
-        title: c?.name?.native || c?.name?.full || query,
+        title: c?.name?.native || c?.name?.full || clean,
         source: 'AniList'
       };
     })
@@ -605,16 +809,18 @@ export async function searchPortraitsOnline({ name, work = '', explicitQuery = '
     }
   };
 
-  const [serperRes, bingRes, moeRes, bgmRes, aniRes] = await Promise.all([
+  const [serperRes, fandomRes, bingRes, moeRes, vndbRes, bgmRes, aniRes, wikiRes] = await Promise.all([
     serperKey ? runSource('Google搜图', 'serper', () => searchSerperImages(rawQuery, serperKey, page)) : Promise.resolve([]),
-    runSource('Bing智能图搜', 'bing', async () => searchBingSmart(rawQuery, page)),
+    runSource('Fandom官方', 'fandom', () => searchFandomPhoton(pureName, workHint, rawQuery, page)),
+    runSource('Bing高颜值', 'bing', async () => searchBingSmart(rawQuery, workHint, page)),
     runSource('萌娘百科', 'moegirl', () => searchMoegirl(pureName, workHint, page)),
+    runSource('VNDB立绘', 'vndb', () => searchVndb(pureName, page)),
     runSource('Bangumi', 'bangumi', () => searchBangumiSmart(pureName, workHint, page)),
-    runSource('AniList', 'anilist', () => searchAniList(pureName, page))
+    runSource('AniList', 'anilist', () => searchAniList(pureName, page, sourceFilter === 'anilist')),
+    runSource('维基百科', 'wiki', () => searchWikipediaImages(pureName, workHint, page))
   ]);
 
-  // All sources verified HTTP 200 + CORS image CDNs!
-  const combined = [...serperRes, ...bingRes, ...moeRes, ...bgmRes, ...aniRes];
+  const combined = [...serperRes, ...fandomRes, ...bingRes, ...moeRes, ...vndbRes, ...bgmRes, ...aniRes, ...wikiRes];
   const seen = new Set();
   const dedup = [];
   for (const item of combined) {
@@ -632,7 +838,7 @@ export async function searchPortraitsOnline({ name, work = '', explicitQuery = '
   return {
     queryUsed: rawQuery,
     page,
-    items: dedup.slice(0, 14),
+    items: dedup.slice(0, 18),
     diagnostics
   };
 }

@@ -7,6 +7,7 @@ import {
   deleteRecord,
   exportStandardWorldbookJson,
   exportVaultPayload,
+  findRecordByName,
   getPortrait,
   getPortraitStorageStats,
   getStore,
@@ -26,17 +27,22 @@ import {
 } from './api.js';
 import {
   clearAllVaultEntriesFromChatWorldbook,
+  deleteChatWorldbookByName,
   getSyncedNameSet,
   hasWorldbookWriteCapability,
+  removeProtocolEntryFromChatWorldbook,
+  syncProtocolEntryToChatWorldbook,
   syncRecordToChatWorldbook,
   unsyncRecordFromChatWorldbook,
   unsyncRecordsBatchFromChatWorldbook
 } from './worldbook.js';
+import { FAB_THEMES, applyFloatingButtonStyle, renderFabVisual } from './fab.js';
 import { addLog, clearLogs, formatLogsText, getLogs, subscribeLogs } from './logger.js';
 
 const OVERLAY_ID = 'cv-main-overlay';
 const SUB_OVERLAY_ID = 'cv-sub-overlay';
 const LIGHTBOX_ID = 'cv-lightbox-overlay';
+const DEL_WB_MODAL_ID = 'cv-del-wb-confirm-overlay';
 const TOAST_BOX_ID = 'cv-toast-box';
 
 function el(tag, className = '', text = '') {
@@ -217,7 +223,7 @@ export function openPortraitLightbox({ src, fallbackSrc = '', caption = '', acti
 
 let activeRefresh = null;
 
-async function tryAutoFetchPortraitForRecord(record, explicitQuery = '') {
+export async function tryAutoFetchPortraitForRecord(record, explicitQuery = '') {
   const store = getStore();
   if (!store.autoFetchPortrait) return false;
   try {
@@ -419,9 +425,9 @@ export function openPortraitModal(record, onChanged) {
     });
   };
 
-  // Search Section with Source Filter + Re-search + Next Batch Pagination + Anti-Broken-Image Guard
+  // Search Section with 7 Verified Sources + Re-search + Next Batch Pagination + Anti-Broken-Image Guard
   const searchCard = el('div', 'cv-card');
-  searchCard.appendChild(el('div', '', '无 AI 直抓可靠立绘（Bing 智能图搜 + 萌娘百科 + Bangumi + AniList）'));
+  searchCard.appendChild(el('div', '', '无 AI 直抓 7 大可靠立绘源（Fandom官方 + Bing高颜值 + 萌娘 + VNDB + Bangumi + AniList + 维基）'));
 
   const searchRow = el('div', 'cv-row');
   const qInput = el('input', 'cv-input');
@@ -442,10 +448,13 @@ export function openPortraitModal(record, onChanged) {
   const srcRow = el('div', 'cv-row');
   const srcDefs = [
     ['all', '全部源'],
-    ['bing', 'Bing智能图搜'],
+    ['fandom', 'Fandom官方'],
+    ['bing', 'Bing高颜值'],
     ['moegirl', '萌娘百科'],
+    ['vndb', 'VNDB立绘'],
     ['bangumi', 'Bangumi'],
-    ['anilist', 'AniList']
+    ['anilist', 'AniList'],
+    ['wiki', '维基百科']
   ];
   if (store.serperApiKey) srcDefs.push(['serper', 'Google搜图']);
 
@@ -909,7 +918,7 @@ export function openVaultModal(initialTab = 'library') {
 
   const header = el('div', 'cv-header');
   const titleWrap = el('div', 'cv-title');
-  titleWrap.append(el('span', '', '万界角色档案库'), el('span', 'cv-badge-ver', 'v1.3.1 独立版'));
+  titleWrap.append(el('span', '', '万界角色档案库'), el('span', 'cv-badge-ver', 'v1.4.0 独立版'));
   const closeBtn = el('button', 'cv-btn cv-btn-sm', '关闭');
   closeBtn.type = 'button';
   header.append(titleWrap, closeBtn);
@@ -1717,21 +1726,214 @@ export function openVaultModal(initialTab = 'library') {
       return { w, c };
     };
 
-    const tAutoPic = makeToggle('新建档案时自动无 AI 直抓立绘（萌娘百科/Fandom/Bangumi/AniList）并压缩保存', store.autoFetchPortrait);
+    const tAutoProto = makeToggle('自动绑定「建档协议世界书」至当前聊天（AI 遇新角色自动附带固定标签，插件无感自动收录并折叠为极简徽章）', store.autoBindProtocolWorldbook !== false);
+    const tDelWbPrompt = makeToggle('删除聊天后弹窗询问是否删除该聊天绑定的世界书（必须手动点击确认按钮才会删，点外部/关闭/意外均不删）', store.promptDeleteChatWorldbookOnChatDelete !== false);
+    const tAutoPic = makeToggle('新建档案时自动无 AI 直抓立绘（7 大可靠图源）并压缩保存', store.autoFetchPortrait);
     const tAutoSync = makeToggle('聊天中提到主档案库已有角色时，自动同步为当前聊天绿灯条目', store.autoSyncOnMention);
-    const tFab = makeToggle('在右下角显示悬浮快捷球（关闭后仍可从魔杖菜单打开）', store.showFloatingButton);
+    const tFab = makeToggle('显示悬浮快捷球（关闭后仍可从魔杖菜单打开）', store.showFloatingButton);
+
+    const protoRow = el('div', 'cv-row');
+    const syncProtoNowBtn = el('button', 'cv-btn cv-btn-info cv-btn-sm', '立即绑定 / 更新当前聊天建档协议');
+    syncProtoNowBtn.type = 'button';
+    syncProtoNowBtn.disabled = !hasWorldbookWriteCapability();
+    syncProtoNowBtn.addEventListener('click', async () => {
+      await runWithStatus('同步自动建档协议世界书', async () => {
+        const res = await syncProtocolEntryToChatWorldbook(tplSel.value || 'nsfw_harem');
+        if (res?.ok) {
+          showToast(`已绑定协议条目到当前聊天世界书「${res.wbName}」`, 'success', { logAction: '绑定自动建档协议' });
+        } else {
+          showToast('当前尚未进入具体聊天或未检测到酒馆助手', 'error');
+        }
+      });
+    });
+    const rmProtoBtn = el('button', 'cv-btn cv-btn-warn cv-btn-sm', '从本聊移除协议条目');
+    rmProtoBtn.type = 'button';
+    rmProtoBtn.disabled = !hasWorldbookWriteCapability();
+    rmProtoBtn.addEventListener('click', async () => {
+      await runWithStatus('移除当前聊天建档协议条目', async () => {
+        const ok = await removeProtocolEntryFromChatWorldbook();
+        showToast(ok ? '已从当前聊天世界书移除建档协议条目' : '当前聊天世界书里没有该协议条目', 'info', { logAction: '移除自动建档协议' });
+      });
+    });
+    protoRow.append(syncProtoNowBtn, rmProtoBtn);
 
     const pf1 = el('label', 'cv-field');
     pf1.append(el('span', '', '建档模式'), modeSel);
     const pf2 = el('label', 'cv-field');
     pf2.append(el('span', '', '默认建档模板'), tplSel);
     const pf3 = el('label', 'cv-field');
-    pf3.append(el('span', '', '立绘压缩最大边长（WebP 轻量化）'), sideSel);
+    pf3.append(el('span', '', '立绘压缩最大边长（WebP 轻量化，鉴赏仍看高清原图）'), sideSel);
     const pf4 = el('label', 'cv-field');
     pf4.append(el('span', '', 'Serper.dev Google 搜图 Key（选填，专攻真人影视/极冷门角色）'), serperInp);
 
-    prefCard.append(pf1, pf2, pf3, pf4, tAutoPic.w, tAutoSync.w, tFab.w);
+    prefCard.append(pf1, pf2, pf3, pf4, tAutoProto.w, protoRow, tDelWbPrompt.w, tAutoPic.w, tAutoSync.w, tFab.w);
     body.appendChild(prefCard);
+
+    // --- Floating Ball Customization Card (Real-time Preview + Live Update) ---
+    const fabCard = el('div', 'cv-card');
+    fabCard.appendChild(el('div', '', '悬浮球美化与拖动吸附自定义（调节即实时生效，手机端按住球体可拖动贴边）'));
+    const fabCfg = store.fab || {};
+
+    const stage = el('div', 'cv-fab-preview-stage');
+    const stageInfo = el('div', '', '实时样式预览（可自由选皮肤、形状、图标、文字或自定义小图）');
+    stageInfo.style.cssText = 'font-size:12px;line-height:1.45;flex:1;';
+    const previewFab = document.createElement('div');
+    previewFab.className = 'cv-fab cv-fab-preview-demo';
+    renderFabVisual(previewFab, fabCfg);
+    stage.append(stageInfo, previewFab);
+    fabCard.appendChild(stage);
+
+    const commitFabLive = () => {
+      const s = getStore();
+      s.fab = { ...s.fab, ...fabCfg };
+      saveStore(s);
+      renderFabVisual(previewFab, s.fab);
+      applyFloatingButtonStyle();
+    };
+
+    const themeRow = el('div', 'cv-row');
+    const themeBtns = new Map();
+    const updateThemeBtns = () => {
+      for (const [k, b] of themeBtns.entries()) {
+        b.className = `cv-btn cv-btn-sm ${fabCfg.theme === k ? 'cv-btn-primary' : ''}`;
+      }
+    };
+    for (const [k, def] of Object.entries(FAB_THEMES)) {
+      const tb = el('button', `cv-btn cv-btn-sm ${fabCfg.theme === k ? 'cv-btn-primary' : ''}`, def.label);
+      tb.type = 'button';
+      tb.addEventListener('click', () => {
+        fabCfg.theme = k;
+        updateThemeBtns();
+        commitFabLive();
+      });
+      themeBtns.set(k, tb);
+      themeRow.appendChild(tb);
+    }
+    const colorPick = document.createElement('input');
+    colorPick.type = 'color';
+    colorPick.value = fabCfg.customColor || '#4f46e5';
+    colorPick.title = '选择自定义主题色';
+    colorPick.style.cssText = 'width:32px;height:28px;border:none;background:transparent;cursor:pointer;padding:0;';
+    colorPick.addEventListener('input', () => {
+      fabCfg.theme = 'custom';
+      fabCfg.customColor = colorPick.value;
+      updateThemeBtns();
+      commitFabLive();
+    });
+    themeRow.appendChild(colorPick);
+
+    const shapeRow = el('div', 'cv-row');
+    const shapeSel = el('select', 'cv-select cv-select-inline');
+    shapeSel.appendChild(new Option('形状：圆形', 'circle'));
+    shapeSel.appendChild(new Option('形状：圆角方块', 'rounded'));
+    shapeSel.appendChild(new Option('形状：胶囊标签', 'pill'));
+    shapeSel.value = fabCfg.shape || 'circle';
+    shapeSel.addEventListener('change', () => {
+      fabCfg.shape = shapeSel.value;
+      commitFabLive();
+    });
+
+    const iconSel = el('select', 'cv-select cv-select-inline');
+    iconSel.appendChild(new Option('图标：魔典书卷', 'book'));
+    iconSel.appendChild(new Option('图标：万界星芒', 'sparkle'));
+    iconSel.appendChild(new Option('图标：皇冠', 'crown'));
+    iconSel.appendChild(new Option('图标：角色图鉴卡', 'card'));
+    iconSel.appendChild(new Option('图标：自定义文字/Emoji', 'text'));
+    iconSel.appendChild(new Option('图标：自定义头像小图', 'image'));
+    iconSel.value = fabCfg.iconType || 'book';
+    iconSel.addEventListener('change', () => {
+      fabCfg.iconType = iconSel.value;
+      commitFabLive();
+    });
+
+    const labelInp = el('input', 'cv-input');
+    labelInp.type = 'text';
+    labelInp.style.width = '110px';
+    labelInp.placeholder = '文字/Emoji';
+    labelInp.value = fabCfg.labelText || '档案';
+    labelInp.addEventListener('input', () => {
+      fabCfg.labelText = labelInp.value;
+      commitFabLive();
+    });
+    shapeRow.append(shapeSel, iconSel, labelInp);
+
+    const imgRow = el('div', 'cv-row');
+    const fabImgInp = document.createElement('input');
+    fabImgInp.type = 'file';
+    fabImgInp.accept = 'image/*';
+    fabImgInp.className = 'cv-file-hidden';
+    fabImgInp.addEventListener('change', async () => {
+      const f = fabImgInp.files?.[0];
+      if (!f) return;
+      try {
+        const comp = await compressImageToDataUrl(f, { maxSide: 96, quality: 0.82 });
+        fabCfg.customImage = comp.dataUrl;
+        fabCfg.iconType = 'image';
+        iconSel.value = 'image';
+        commitFabLive();
+        showToast('悬浮球自定义头像已更新', 'success');
+      } catch (err) {
+        showToast(`读取小图失败：${err.message || err}`, 'error');
+      }
+      fabImgInp.value = '';
+    });
+    const pickFabImgBtn = el('button', 'cv-btn cv-btn-info cv-btn-sm', '上传悬浮球自定义小图');
+    pickFabImgBtn.type = 'button';
+    pickFabImgBtn.addEventListener('click', () => fabImgInp.click());
+    const clrFabImgBtn = el('button', 'cv-btn cv-btn-sm', '清除小图');
+    clrFabImgBtn.type = 'button';
+    clrFabImgBtn.addEventListener('click', () => {
+      fabCfg.customImage = '';
+      if (fabCfg.iconType === 'image') {
+        fabCfg.iconType = 'book';
+        iconSel.value = 'book';
+      }
+      commitFabLive();
+    });
+    imgRow.append(pickFabImgBtn, clrFabImgBtn, fabImgInp);
+
+    const sliderRow = el('div', 'cv-row');
+    const sizeLbl = el('span', 'cv-muted', `大小 ${fabCfg.size || 46}px`);
+    const sizeRange = document.createElement('input');
+    sizeRange.type = 'range';
+    sizeRange.min = '36';
+    sizeRange.max = '58';
+    sizeRange.value = String(fabCfg.size || 46);
+    sizeRange.style.width = '110px';
+    sizeRange.addEventListener('input', () => {
+      fabCfg.size = Number(sizeRange.value);
+      sizeLbl.textContent = `大小 ${fabCfg.size}px`;
+      commitFabLive();
+    });
+
+    const opaVal = Math.round((Number(fabCfg.opacity ?? 0.92)) * 100);
+    const opaLbl = el('span', 'cv-muted', `透明度 ${opaVal}%`);
+    const opaRange = document.createElement('input');
+    opaRange.type = 'range';
+    opaRange.min = '35';
+    opaRange.max = '100';
+    opaRange.value = String(opaVal);
+    opaRange.style.width = '110px';
+    opaRange.addEventListener('input', () => {
+      fabCfg.opacity = Number(opaRange.value) / 100;
+      opaLbl.textContent = `透明度 ${opaRange.value}%`;
+      commitFabLive();
+    });
+    sliderRow.append(sizeLbl, sizeRange, opaLbl, opaRange);
+
+    const tSnap = makeToggle('松手自动吸附屏幕左右边缘（记住位置）', fabCfg.edgeSnap !== false);
+    tSnap.c.addEventListener('change', () => {
+      fabCfg.edgeSnap = tSnap.c.checked;
+      commitFabLive();
+    });
+    const tDock = makeToggle('闲置 3 秒后贴边半透明收起一半（不挡正文）', fabCfg.autoDockHalf !== false);
+    tDock.c.addEventListener('change', () => {
+      fabCfg.autoDockHalf = tDock.c.checked;
+      commitFabLive();
+    });
+
+    fabCard.append(themeRow, shapeRow, imgRow, sliderRow, tSnap.w, tDock.w);
+    body.appendChild(fabCard);
 
     const actRow = el('div', 'cv-row');
     const saveCfgBtn = el('button', 'cv-btn cv-btn-primary', '保存全部设置');
@@ -1739,7 +1941,7 @@ export function openVaultModal(initialTab = 'library') {
     const testBtn = el('button', 'cv-btn cv-btn-success', '测试接口连通性');
     testBtn.type = 'button';
 
-    const applySettings = () => {
+    const applySettings = async () => {
       const s = getStore();
       s.api.provider = provSel.value;
       s.api.baseUrl = urlInp.value.trim();
@@ -1751,21 +1953,29 @@ export function openVaultModal(initialTab = 'library') {
       s.defaultTemplate = tplSel.value;
       s.portraitMaxSide = parseInt(sideSel.value, 10) || 360;
       s.serperApiKey = serperInp.value.trim();
+      s.autoBindProtocolWorldbook = tAutoProto.c.checked;
+      s.promptDeleteChatWorldbookOnChatDelete = tDelWbPrompt.c.checked;
       s.autoFetchPortrait = tAutoPic.c.checked;
       s.autoSyncOnMention = tAutoSync.c.checked;
       s.showFloatingButton = tFab.c.checked;
+      s.fab = { ...s.fab, ...fabCfg };
       saveStore(s);
-      const fab = document.getElementById('cv-floating-btn');
-      if (fab) fab.style.display = s.showFloatingButton ? 'flex' : 'none';
+      applyFloatingButtonStyle();
+      if (hasWorldbookWriteCapability()) {
+        try {
+          if (s.autoBindProtocolWorldbook) await syncProtocolEntryToChatWorldbook(s.defaultTemplate);
+          else await removeProtocolEntryFromChatWorldbook();
+        } catch (_) {}
+      }
     };
 
-    saveCfgBtn.addEventListener('click', () => {
-      applySettings();
-      showToast('配置已保存', 'success', { logAction: '保存设置' });
+    saveCfgBtn.addEventListener('click', async () => {
+      await applySettings();
+      showToast('配置已保存并即时生效', 'success', { logAction: '保存设置' });
     });
 
     testBtn.addEventListener('click', async () => {
-      applySettings();
+      await applySettings();
       testBtn.disabled = true;
       try {
         await runWithStatus('测试 AI 接口连通性', async () => {
@@ -1889,4 +2099,129 @@ export function openVaultModal(initialTab = 'library') {
   overlay.appendChild(modal);
   document.body.appendChild(overlay);
   renderAll();
+}
+
+export function openVaultModalForRecord(charName) {
+  openVaultModal('library');
+  const rec = findRecordByName(charName);
+  if (rec) {
+    openEditorModal(rec, { title: `查看 / 编辑角色绿灯档案 · ${rec.name}` });
+  }
+}
+
+// ========================
+// Fail-Safe Confirmation Modal: Delete Bound Chat Worldbook After Chat Deletion
+// NEVER deletes automatically; ONLY explicit click on the red confirm button deletes!
+// ========================
+export function openDeleteChatWorldbookConfirmModal({
+  chatId,
+  wbName,
+  charName = '',
+  summary = null,
+  sharedCount = 0,
+  onDeleted = null,
+  onKept = null
+}) {
+  if (!wbName) return;
+  const old = document.getElementById(DEL_WB_MODAL_ID);
+  if (old) old.remove();
+
+  const overlay = el('div', 'cv-sub-overlay');
+  overlay.id = DEL_WB_MODAL_ID;
+  overlay.style.zIndex = '99800';
+  overlay.setAttribute('role', 'alertdialog');
+  overlay.setAttribute('aria-modal', 'true');
+
+  const modal = el('div', 'cv-sub-modal');
+  modal.style.borderColor = '#f43f5e';
+  modal.style.maxWidth = '440px';
+
+  const title = el('div', '', '检测到聊天已删除 · 是否清理绑定世界书？');
+  title.style.cssText = 'font-size:15px;font-weight:700;color:#be123c;';
+
+  const infoBox = el('div', 'cv-card');
+  infoBox.style.background = '#fff1f2';
+  infoBox.style.borderColor = '#fecdd3';
+
+  const line1 = el('div', '', `已删除聊天：${chatId || '当前聊天'}${charName ? `（角色：${charName}）` : ''}`);
+  line1.style.cssText = 'font-size:12.5px;color:#334155;word-break:break-all;';
+  const line2 = el('div', '', `关联的聊天世界书：${wbName}`);
+  line2.style.cssText = 'font-size:13px;font-weight:700;color:#9f1239;word-break:break-all;';
+
+  infoBox.append(line1, line2);
+
+  if (summary && summary.totalEntries >= 0) {
+    const line3 = el('div', 'cv-muted', `该世界书当前共 ${summary.totalEntries} 条条目（其中本插件创建 ${summary.vaultEntries} 条）。`);
+    infoBox.appendChild(line3);
+  }
+  if (sharedCount > 0) {
+    const warnShared = el('div', '', `⚠️ 注意：检测到另有 ${sharedCount} 个历史聊天记录也曾绑定同名世界书，如仍需使用请务必点「保留」！`);
+    warnShared.style.cssText = 'font-size:12px;font-weight:700;color:#b45309;background:#fef3c7;padding:6px 8px;border-radius:8px;';
+    infoBox.appendChild(warnShared);
+  }
+
+  const safeNote = el(
+    'div',
+    'cv-muted',
+    '安全保障：仅当你明确点击下方红色「确认删除」按钮时才会删除该聊天世界书；点「保留」、点空白处、按 ESC 或任何意外关闭都不会删除。主档案库中的角色档案与角色卡原世界书均不受影响。'
+  );
+
+  const btnRow = el('div', 'cv-row');
+  btnRow.style.justifyContent = 'flex-end';
+  btnRow.style.marginTop = '4px';
+
+  const keepBtn = el('button', 'cv-btn cv-btn-primary', '保留世界书（不删除）');
+  keepBtn.type = 'button';
+
+  const delBtn = el('button', 'cv-btn cv-btn-danger', '确认删除该绑定世界书');
+  delBtn.type = 'button';
+
+  let settled = false;
+  const dismissWithoutDelete = (reason = '用户选择保留') => {
+    if (settled) return;
+    settled = true;
+    document.removeEventListener('keydown', onEsc);
+    overlay.remove();
+    addLog('info', `保留聊天世界书「${wbName}」`, `${reason}，未执行任何删除`);
+    if (typeof onKept === 'function') onKept();
+  };
+
+  const onEsc = (ev) => {
+    if (ev.key === 'Escape') dismissWithoutDelete('按 ESC 关闭弹窗');
+  };
+  document.addEventListener('keydown', onEsc);
+
+  keepBtn.addEventListener('click', () => dismissWithoutDelete('点击保留按钮'));
+  overlay.addEventListener('click', (ev) => {
+    if (ev.target === overlay) dismissWithoutDelete('点击弹窗外部');
+  });
+
+  // ONLY explicit button click can ever trigger deletion!
+  delBtn.addEventListener('click', async () => {
+    if (settled) return;
+    delBtn.disabled = true;
+    keepBtn.disabled = true;
+    delBtn.textContent = '正在删除...';
+    try {
+      await runWithStatus(`删除绑定聊天世界书「${wbName}」`, async () => {
+        const res = await deleteChatWorldbookByName(wbName);
+        settled = true;
+        document.removeEventListener('keydown', onEsc);
+        overlay.remove();
+        showToast(`已删除绑定聊天世界书「${wbName}」`, 'success', {
+          logAction: `删除聊天世界书(${res.method})`
+        });
+        if (typeof onDeleted === 'function') onDeleted();
+      });
+    } catch (_) {
+      delBtn.disabled = false;
+      keepBtn.disabled = false;
+      delBtn.textContent = '确认删除该绑定世界书';
+    }
+  });
+
+  btnRow.append(keepBtn, delBtn);
+  modal.append(title, infoBox, safeNote, btnRow);
+  overlay.appendChild(modal);
+  document.body.appendChild(overlay);
 }

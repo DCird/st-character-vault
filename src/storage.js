@@ -7,9 +7,25 @@ export const DEFAULT_SETTINGS = {
   archiveMode: 'review', // 'auto' | 'review'
   defaultTemplate: 'nsfw_harem', // 'nsfw_harem' | 'general_rp'
   autoSyncOnMention: false,
+  autoBindProtocolWorldbook: true,
+  promptDeleteChatWorldbookOnChatDelete: true,
   autoFetchPortrait: true,
-  portraitRating: 'safe', // 'safe' (g+s) | 'all' (g+s+q+e)
+  portraitRating: 'safe', // legacy compat
   showFloatingButton: true,
+  fab: {
+    theme: 'astral', // 'astral' | 'cyber' | 'gold' | 'rose' | 'glass' | 'custom'
+    customColor: '#4f46e5',
+    shape: 'circle', // 'circle' | 'rounded' | 'pill'
+    iconType: 'book', // 'book' | 'sparkle' | 'crown' | 'card' | 'text' | 'image'
+    labelText: '档案',
+    customImage: '',
+    size: 46,
+    opacity: 0.92,
+    edgeSnap: true,
+    autoDockHalf: true,
+    side: 'right', // 'left' | 'right'
+    topRatio: 0.72
+  },
   portraitMaxSide: 360,
   portraitQuality: 0.76,
   serperApiKey: '',
@@ -21,7 +37,8 @@ export const DEFAULT_SETTINGS = {
     temperature: 0.5,
     maxTokens: 1200
   },
-  records: {} // id -> CharacterRecord
+  records: {}, // id -> CharacterRecord
+  chatWorldbookBindings: {} // normalizedChatId -> { wbName, charName, updatedAt }
 };
 
 export function getSTContext() {
@@ -80,6 +97,67 @@ export function makeId(name) {
   const s = String(name || 'char') + ':' + Date.now().toString(36) + ':' + Math.random().toString(36).slice(2, 6);
   for (let i = 0; i < s.length; i++) h = ((h << 5) - h + s.charCodeAt(i)) | 0;
   return 'cv_' + (h >>> 0).toString(16).padStart(8, '0') + '_' + Date.now().toString(36);
+}
+
+export function normalizeChatKey(chatId) {
+  return String(chatId || '')
+    .trim()
+    .replace(/\.jsonl$/i, '');
+}
+
+export function recordChatWorldbookBinding(chatId, wbName, charName = '') {
+  const key = normalizeChatKey(chatId);
+  const wb = String(wbName || '').trim();
+  if (!key || !wb) return;
+  const store = getStore();
+  if (!store.chatWorldbookBindings || typeof store.chatWorldbookBindings !== 'object') {
+    store.chatWorldbookBindings = {};
+  }
+  const prev = store.chatWorldbookBindings[key];
+  if (prev && prev.wbName === wb && prev.charName === charName) return;
+
+  store.chatWorldbookBindings[key] = {
+    wbName: wb,
+    charName: String(charName || '').trim(),
+    updatedAt: Date.now()
+  };
+
+  // Prune oldest bindings beyond 300 to keep settings tiny
+  const entries = Object.entries(store.chatWorldbookBindings);
+  if (entries.length > 300) {
+    entries.sort((a, b) => (b[1]?.updatedAt || 0) - (a[1]?.updatedAt || 0));
+    store.chatWorldbookBindings = Object.fromEntries(entries.slice(0, 300));
+  }
+  saveStore(store);
+}
+
+export function getChatWorldbookBinding(chatId) {
+  const key = normalizeChatKey(chatId);
+  if (!key) return null;
+  const store = getStore();
+  return store.chatWorldbookBindings?.[key] || null;
+}
+
+export function removeChatWorldbookBinding(chatId) {
+  const key = normalizeChatKey(chatId);
+  if (!key) return;
+  const store = getStore();
+  if (store.chatWorldbookBindings && store.chatWorldbookBindings[key]) {
+    delete store.chatWorldbookBindings[key];
+    saveStore(store);
+  }
+}
+
+export function countOtherBindingsUsingWorldbook(wbName, excludeChatId = '') {
+  const targetWb = String(wbName || '').trim();
+  if (!targetWb) return 0;
+  const excludeKey = normalizeChatKey(excludeChatId);
+  const store = getStore();
+  let count = 0;
+  for (const [k, info] of Object.entries(store.chatWorldbookBindings || {})) {
+    if (k !== excludeKey && info?.wbName === targetWb) count++;
+  }
+  return count;
 }
 
 export function listRecords() {
@@ -200,15 +278,60 @@ export async function deleteRecord(id) {
 }
 
 // ========================
-// XML + YAML Generator (strict global custom worldbook format, zero {{user}})
+// XML + YAML Generator (strict global custom worldbook format, zero {{user}}, clean multi-line wrapping)
 // ========================
-function yamlQuote(v) {
-  const clean = String(v ?? '')
+function sanitizeWorldbookText(v) {
+  return String(v ?? '')
     .replace(/\{\{user\}\}/gi, '同伴')
-    .replace(/\r?\n/g, ' ')
+    .replace(/\r\n/g, '\n')
     .trim();
+}
+
+function yamlQuote(v) {
+  const clean = sanitizeWorldbookText(v).replace(/\n+/g, ' ').trim();
   const escaped = clean.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
   return `"${escaped || '待补充'}"`;
+}
+
+function formatYamlFieldLines(keyName, rawValue, indent = '  ') {
+  const clean = sanitizeWorldbookText(rawValue);
+  if (!clean) return [`${indent}${keyName}: "待补充"`];
+
+  // Split by explicit newlines first; if a single line is long (> 42 chars), softly break at Chinese semicolons / periods
+  let rawLines = clean
+    .split('\n')
+    .map((s) => s.trim())
+    .filter(Boolean);
+
+  const wrapped = [];
+  for (const line of rawLines) {
+    if (line.length > 42 && /[；;。]/.test(line)) {
+      const parts = line
+        .split(/(?<=[；;。])/)
+        .map((s) => s.trim())
+        .filter(Boolean);
+      let buf = '';
+      for (const p of parts) {
+        if (buf && (buf + p).length > 48) {
+          wrapped.push(buf);
+          buf = p;
+        } else {
+          buf += p;
+        }
+      }
+      if (buf) wrapped.push(buf);
+    } else {
+      wrapped.push(line);
+    }
+  }
+
+  if (wrapped.length <= 1) {
+    return [`${indent}${keyName}: ${yamlQuote(wrapped[0] || clean)}`];
+  }
+
+  // Valid YAML literal block scalar (|-) with clean 2-space inner indent
+  const blockIndent = `${indent}  `;
+  return [`${indent}${keyName}: |-`, ...wrapped.map((ln) => `${blockIndent}${ln}`)];
 }
 
 function makeXmlTag(name) {
@@ -229,18 +352,20 @@ export function formatRecordToWorldbookXmlYaml(rec) {
     `  名称: ${yamlQuote(rec.name)}`,
     `  原作出处: ${yamlQuote(rec.work || '原创或未分类')}`,
     ...(rec.tags?.length ? [`  标签分组: ${yamlQuote(rec.tags.join(' / '))}`] : []),
+    '',
     '外貌与标志锚点:',
-    `  外形与配饰: ${yamlQuote(rec.look)}`,
+    ...formatYamlFieldLines('外形与配饰', rec.look),
+    '',
     '性格与言语习惯:',
-    `  性格底色与自称: ${yamlQuote(rec.persona)}`,
+    ...formatYamlFieldLines('性格底色与自称', rec.persona),
+    '',
     '原味语料锚点:',
     `  常态台词: ${yamlQuote(rec.q1)}`,
     isNsfw ? `  羞耻反差台词: ${yamlQuote(rec.q2)}` : `  情绪波动台词: ${yamlQuote(rec.q2)}`,
     isNsfw ? `  高潮失神台词: ${yamlQuote(rec.q3)}` : `  失态或动摇台词: ${yamlQuote(rec.q3)}`,
+    '',
     isNsfw ? '敏感带与专属能力:' : '背景关系与能力:',
-    isNsfw
-      ? `  敏感与色欲化能力: ${yamlQuote(rec.extraField)}`
-      : `  背景秘密与能力: ${yamlQuote(rec.extraField)}`,
+    ...formatYamlFieldLines(isNsfw ? '敏感与色欲化能力' : '背景秘密与能力', rec.extraField),
     `</${tag}>`
   ];
   return lines.join('\n');
