@@ -2,18 +2,24 @@ import {
   analyzeImportPayload,
   applyImportPayload,
   cleanupOrphanPortraits,
+  clearAllPendingDrafts,
   compressImageToDataUrl,
   deletePortrait,
   deleteRecord,
   exportStandardWorldbookJson,
   exportVaultPayload,
+  findPendingDraftByName,
   findRecordByName,
   getPortrait,
   getPortraitStorageStats,
+  getSTContext,
   getStore,
+  listPendingDrafts,
   listRecords,
   putPortrait,
+  removePendingDraftByName,
   rollbackRecord,
+  savePendingDraft,
   saveStore,
   upsertRecord
 } from './storage.js';
@@ -37,6 +43,7 @@ import {
   unsyncRecordsBatchFromChatWorldbook
 } from './worldbook.js';
 import { FAB_THEMES, applyFloatingButtonStyle, renderFabVisual } from './fab.js';
+import { extractAllProtocolDraftsFromChat, refreshBadgesSavedState } from './protocol.js';
 import { addLog, clearLogs, formatLogsText, getLogs, subscribeLogs } from './logger.js';
 
 const OVERLAY_ID = 'cv-main-overlay';
@@ -659,7 +666,7 @@ export function openPortraitModal(record, onChanged) {
 // ========================
 // Review / Manual Edit / Diff & History Rollback Modal
 // ========================
-export function openEditorModal(initialData, { title = '', diffFrom = null, onSaved = null } = {}) {
+export function openEditorModal(initialData, { title = '', diffFrom = null, onSaved = null, isPendingDraft = false } = {}) {
   closeSubModal();
   const store = getStore();
   const isExisting = Boolean(initialData?.id && store.records?.[initialData.id]);
@@ -687,9 +694,15 @@ export function openEditorModal(initialData, { title = '', diffFrom = null, onSa
   head.style.justifyContent = 'space-between';
   const titleEl = el('div', '', title || (isExisting ? `编辑绿灯档案 · ${data.name}` : '新建 / 验收角色绿灯档案'));
   titleEl.style.cssText = 'font-size:14px;font-weight:700;color:#0369a1;';
+  const dismissEditor = () => {
+    closeSubModal();
+    if (isPendingDraft && data.name) {
+      showToast(`「${data.name}」草稿已暂存，随时可点聊天徽章或主档案库顶部恢复编辑`, 'info');
+    }
+  };
   const closeBtn = el('button', 'cv-btn cv-btn-sm', '关闭');
   closeBtn.type = 'button';
-  closeBtn.addEventListener('click', () => closeSubModal());
+  closeBtn.addEventListener('click', dismissEditor);
   head.append(titleEl, closeBtn);
   modal.appendChild(head);
 
@@ -785,9 +798,9 @@ export function openEditorModal(initialData, { title = '', diffFrom = null, onSa
 
   const foot = el('div', 'cv-row');
   foot.style.justifyContent = 'flex-end';
-  const cancelBtn = el('button', 'cv-btn', '取消');
+  const cancelBtn = el('button', 'cv-btn', isPendingDraft ? '稍后验收（暂存草稿）' : '取消');
   cancelBtn.type = 'button';
-  cancelBtn.addEventListener('click', () => closeSubModal());
+  cancelBtn.addEventListener('click', dismissEditor);
   const saveBtn = el('button', 'cv-btn cv-btn-primary', '保存档案');
   saveBtn.type = 'button';
   saveBtn.addEventListener('click', async () => {
@@ -816,6 +829,7 @@ export function openEditorModal(initialData, { title = '', diffFrom = null, onSa
           });
         }
         if (onSaved) onSaved(record);
+        refreshBadgesSavedState((nm) => Boolean(findRecordByName(nm)) && !findPendingDraftByName(nm));
         if (activeRefresh) activeRefresh();
       });
     } catch (_) {
@@ -827,7 +841,8 @@ export function openEditorModal(initialData, { title = '', diffFrom = null, onSa
   modal.appendChild(foot);
 
   overlay.addEventListener('click', (ev) => {
-    if (ev.target === overlay) closeSubModal();
+    // Prevent accidental mobile tap outside from dismissing unsaved review drafts!
+    if (ev.target === overlay && !isPendingDraft) closeSubModal();
   });
   overlay.appendChild(modal);
   document.body.appendChild(overlay);
@@ -878,11 +893,13 @@ export async function triggerAiProfileFlow({ name, work = '', existing = null, r
     }
 
     addLog('success', label, '草稿已生成，打开验收编辑界面');
+    savePendingDraft({ mode: existing ? 'update' : 'new', draft, chatId: getSTContext()?.chatId || '' });
     openEditorModal(
       { ...draft, id: existing?.id || '', history: existing?.history || [] },
       {
         title: existing ? `AI 增量更新预览（含旧值对比）· ${draft.name}` : `AI 建档预览与验收（可自由修改）· ${draft.name}`,
-        diffFrom: existing || null
+        diffFrom: existing || null,
+        isPendingDraft: true
       }
     );
     return null;
@@ -918,7 +935,7 @@ export function openVaultModal(initialTab = 'library') {
 
   const header = el('div', 'cv-header');
   const titleWrap = el('div', 'cv-title');
-  titleWrap.append(el('span', '', '万界角色档案库'), el('span', 'cv-badge-ver', 'v1.4.4 独立版'));
+  titleWrap.append(el('span', '', '万界角色档案库'), el('span', 'cv-badge-ver', 'v1.4.5 独立版'));
   const closeBtn = el('button', 'cv-btn cv-btn-sm', '关闭');
   closeBtn.type = 'button';
   header.append(titleWrap, closeBtn);
@@ -1086,6 +1103,98 @@ export function openVaultModal(initialTab = 'library') {
     }
 
     body.appendChild(toolbar);
+
+    // Pending unsaved drafts banner (so accidental modal close / lag NEVER loses a draft!)
+    const pendingList = listPendingDrafts();
+    if (pendingList.length > 0) {
+      const pCard = el('div', 'cv-card');
+      pCard.style.cssText = 'background:#fffbeb;border-color:#f59e0b;';
+      const pHead = el('div', 'cv-row');
+      pHead.style.justifyContent = 'space-between';
+      const pTitle = el('div', '', `⏳ 待验收角色草稿 (${pendingList.length} 份) — 误关弹窗可随时恢复编辑或一键入库`);
+      pTitle.style.cssText = 'font-size:12.5px;font-weight:700;color:#b45309;';
+      const pHeadActs = el('div', 'cv-row');
+      const saveAllDraftBtn = el('button', 'cv-btn cv-btn-sm cv-btn-success', '全部一键入库');
+      saveAllDraftBtn.type = 'button';
+      saveAllDraftBtn.addEventListener('click', async () => {
+        await runWithStatus(`一键入库 ${pendingList.length} 份待验收草稿`, async () => {
+          let ok = 0;
+          for (const item of pendingList) {
+            const ex = findRecordByName(item.draft.name);
+            const { record } = upsertRecord({ ...item.draft, id: ex?.id }, { pushHistory: true });
+            if (hasWorldbookWriteCapability()) {
+              await syncRecordToChatWorldbook(record).catch(() => {});
+            }
+            ok++;
+          }
+          clearAllPendingDrafts();
+          refreshBadgesSavedState((nm) => Boolean(findRecordByName(nm)) && !findPendingDraftByName(nm));
+          showToast(`已一键入库 ${ok} 份角色草稿并同步当前聊天世界书`, 'success', { logAction: '待验收草稿一键入库' });
+          renderAll();
+        });
+      });
+      const clrAllDraftBtn = el('button', 'cv-btn cv-btn-sm', '清空待验收');
+      clrAllDraftBtn.type = 'button';
+      clrAllDraftBtn.addEventListener('click', () => {
+        clearAllPendingDrafts();
+        refreshBadgesSavedState((nm) => Boolean(findRecordByName(nm)) && !findPendingDraftByName(nm));
+        renderBodyOnly();
+      });
+      pHeadActs.append(saveAllDraftBtn, clrAllDraftBtn);
+      pHead.append(pTitle, pHeadActs);
+      pCard.appendChild(pHead);
+
+      for (const item of pendingList) {
+        const row = el('div', 'cv-row');
+        row.style.cssText = 'justify-content:space-between;padding-top:4px;border-top:1px dashed #fde68a;';
+        const lbl = el(
+          'span',
+          '',
+          `${item.mode === 'update' ? '↻ [更新] ' : '✦ [新档] '}${item.draft.name}${item.draft.work ? ` · ${item.draft.work}` : ''}`
+        );
+        lbl.style.cssText = 'font-size:12px;font-weight:600;color:#92400e;';
+        const rBtns = el('div', 'cv-row');
+        const editD = el('button', 'cv-btn cv-btn-sm cv-btn-primary', '恢复编辑');
+        editD.type = 'button';
+        editD.addEventListener('click', () => {
+          const ex = findRecordByName(item.draft.name);
+          openEditorModal(
+            { ...item.draft, id: ex?.id || '', history: ex?.history || [] },
+            {
+              title: ex ? `恢复编辑角色更新 · ${item.draft.name}` : `恢复编辑新角色草稿 · ${item.draft.name}`,
+              diffFrom: ex || null,
+              isPendingDraft: true
+            }
+          );
+        });
+        const impD = el('button', 'cv-btn cv-btn-sm cv-btn-success', '直接入库');
+        impD.type = 'button';
+        impD.addEventListener('click', async () => {
+          await runWithStatus(`入库草稿「${item.draft.name}」`, async () => {
+            const ex = findRecordByName(item.draft.name);
+            const { record } = upsertRecord({ ...item.draft, id: ex?.id }, { pushHistory: true });
+            if (hasWorldbookWriteCapability()) {
+              await syncRecordToChatWorldbook(record).catch(() => {});
+            }
+            removePendingDraftByName(record.name);
+            refreshBadgesSavedState((nm) => Boolean(findRecordByName(nm)) && !findPendingDraftByName(nm));
+            showToast(`已入库「${record.name}」`, 'success', { logAction: '草稿直接入库' });
+            renderAll();
+          });
+        });
+        const ignD = el('button', 'cv-btn cv-btn-sm', '忽略');
+        ignD.type = 'button';
+        ignD.addEventListener('click', () => {
+          removePendingDraftByName(item.draft.name);
+          refreshBadgesSavedState((nm) => Boolean(findRecordByName(nm)) && !findPendingDraftByName(nm));
+          renderBodyOnly();
+        });
+        rBtns.append(editD, impD, ignD);
+        row.append(lbl, rBtns);
+        pCard.appendChild(row);
+      }
+      body.appendChild(pCard);
+    }
 
     if (!filtered.length) {
       const empty = el('div', 'cv-card');
@@ -1416,7 +1525,38 @@ export function openVaultModal(initialTab = 'library') {
       showToast('已请求取消后续排队建档', 'info', { logAction: '取消批量建档' });
     });
 
-    scanCard.append(rangeRow, candList, progWrap, batchRow);
+    const recoverProtoBtn = el('button', 'cv-btn cv-btn-warn cv-btn-sm', '0 Token 从本聊找回未入库协议草稿');
+    recoverProtoBtn.type = 'button';
+    recoverProtoBtn.addEventListener('click', () => {
+      const ctx = getSTContext();
+      const allDrafts = extractAllProtocolDraftsFromChat(ctx?.chat || []);
+      if (!allDrafts.length) {
+        showToast('当前聊天记录里未发现 <cv_archive_new> / <cv_archive_update> 协议块', 'info');
+        return;
+      }
+      let recovered = 0;
+      for (const item of allDrafts) {
+        const ex = findRecordByName(item.draft.name);
+        if (!ex || item.mode === 'update') {
+          savePendingDraft({ mode: item.mode, draft: item.draft, chatId: ctx?.chatId || '', floor: item.floor });
+          recovered++;
+        }
+      }
+      if (recovered === 0) {
+        showToast(`本聊共检测到 ${allDrafts.length} 份协议档案，均已全部入库`, 'success');
+      } else {
+        showToast(`已 0 Token 找回 ${recovered} 份未入库协议草稿，已放入「主档案库」顶部待验收区`, 'success', {
+          logAction: '0 Token找回协议草稿'
+        });
+        currentTab = 'library';
+        renderAll();
+      }
+    });
+
+    const recoverRow = el('div', 'cv-row');
+    recoverRow.appendChild(recoverProtoBtn);
+
+    scanCard.append(rangeRow, recoverRow, candList, progWrap, batchRow);
     body.appendChild(scanCard);
 
     // 2. Single AI Build
@@ -2101,11 +2241,37 @@ export function openVaultModal(initialTab = 'library') {
   renderAll();
 }
 
-export function openVaultModalForRecord(charName) {
+export function openVaultModalForRecord(payload) {
+  const isObj = payload && typeof payload === 'object';
+  const charName = isObj ? String(payload.name || '').trim() : String(payload || '').trim();
+  const mode = isObj ? payload.mode || 'new' : 'new';
+  const inlineDraft = isObj ? payload.draft || null : null;
+
   openVaultModal('library');
-  const rec = findRecordByName(charName);
-  if (rec) {
-    openEditorModal(rec, { title: `查看 / 编辑角色绿灯档案 · ${rec.name}` });
+  if (!charName) return;
+
+  const existing = findRecordByName(charName);
+  const pending = findPendingDraftByName(charName);
+  const draftToUse = pending?.draft || inlineDraft;
+
+  // If unsaved (e.g. user accidentally closed review modal) or pending update -> ALWAYS reopen the full draft!
+  if (draftToUse && (!existing || mode === 'update' || pending)) {
+    const store = getStore();
+    const merged = { ...draftToUse, template: existing?.template || store.defaultTemplate || 'nsfw_harem' };
+    savePendingDraft({ mode: existing ? 'update' : mode, draft: merged, chatId: getSTContext()?.chatId || '' });
+    openEditorModal(
+      { ...merged, id: existing?.id || '', history: existing?.history || [] },
+      {
+        title: existing ? `恢复验收角色更新（含旧值对比）· ${charName}` : `恢复验收新角色草稿 · ${charName}`,
+        diffFrom: existing || null,
+        isPendingDraft: true
+      }
+    );
+    return;
+  }
+
+  if (existing) {
+    openEditorModal(existing, { title: `查看 / 编辑角色绿灯档案 · ${existing.name}` });
   }
 }
 

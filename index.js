@@ -1,5 +1,6 @@
 import {
   countOtherBindingsUsingWorldbook,
+  findPendingDraftByName,
   findRecordByName,
   getChatWorldbookBinding,
   getSTContext,
@@ -8,6 +9,7 @@ import {
   normalizeChatKey,
   recordChatWorldbookBinding,
   removeChatWorldbookBinding,
+  savePendingDraft,
   upsertRecord
 } from './src/storage.js';
 import {
@@ -19,7 +21,7 @@ import {
   syncProtocolEntryToChatWorldbook,
   syncRecordToChatWorldbook
 } from './src/worldbook.js';
-import { decorateProtocolBlocksInDom, parseArchiveBlocksFromText } from './src/protocol.js';
+import { decorateProtocolBlocksInDom, parseArchiveBlocksFromText, refreshBadgesSavedState } from './src/protocol.js';
 import { mountFloatingButton, unmountFloatingButton } from './src/fab.js';
 import { addLog } from './src/logger.js';
 import {
@@ -153,11 +155,21 @@ function scheduleEnsureProtocolBound(delayMs = 800) {
   }, delayMs);
 }
 
+function isCharacterSavedInVault(name, mode = 'new') {
+  const pending = findPendingDraftByName(name);
+  if (pending && (mode === 'update' || !findRecordByName(name))) return false;
+  return Boolean(findRecordByName(name));
+}
+
 function scheduleDecorateDom(delayMs = 90) {
   if (decorateTimer) clearTimeout(decorateTimer);
   decorateTimer = setTimeout(() => {
     const ctx = getSTContext();
-    decorateProtocolBlocksInDom((charName) => openVaultModalForRecord(charName), ctx?.chat || null);
+    decorateProtocolBlocksInDom(
+      (payload) => openVaultModalForRecord(payload),
+      ctx?.chat || null,
+      isCharacterSavedInVault
+    );
   }, delayMs);
 }
 
@@ -225,20 +237,26 @@ async function handleAutoArchiveFromLatestReply() {
           'success',
           { logAction: '自动协议建档' }
         );
+        refreshBadgesSavedState(isCharacterSavedInVault);
       } catch (err) {
         addLog('error', `自动收录「${blk.draft.name}」失败`, err.message || String(err));
       }
     } else {
-      addLog('info', `侦测到自动建档块「${blk.draft.name}」`, '已按验收模式弹出确认编辑界面');
+      // Persist immediately to pendingDrafts BEFORE opening modal so accidental close / lag NEVER loses the draft!
+      savePendingDraft({ mode: blk.mode, draft: mergedDraft, chatId: ctx.chatId || '', floor: targetIdx });
+      addLog('info', `侦测到自动建档块「${blk.draft.name}」`, '已暂存待验收队列并弹出确认编辑界面');
       openEditorModal(
         { ...mergedDraft, id: existing?.id || '', history: existing?.history || [] },
         {
           title: existing
             ? `自动侦测到角色演进更新（旧值对比）· ${mergedDraft.name}`
             : `自动侦测到新角色建档（请确认入库）· ${mergedDraft.name}`,
-          diffFrom: existing || null
+          diffFrom: existing || null,
+          isPendingDraft: true,
+          onSaved: () => refreshBadgesSavedState(isCharacterSavedInVault)
         }
       );
+      scheduleDecorateDom(120);
     }
   }
 }

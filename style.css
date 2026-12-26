@@ -122,6 +122,12 @@
   color: #34d399;
 }
 
+.cv-inline-badge-pending {
+  border-color: rgba(245, 158, 11, 0.6);
+  background: linear-gradient(90deg, rgba(245, 158, 11, 0.16), rgba(217, 119, 6, 0.2));
+  color: #fbbf24;
+}
+
 .cv-fab-preview-stage {
   display: flex;
   align-items: center;

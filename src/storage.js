@@ -38,6 +38,7 @@ export const DEFAULT_SETTINGS = {
     maxTokens: 2000
   },
   records: {}, // id -> CharacterRecord
+  pendingDrafts: [], // [{ mode, draft, chatId, floor, savedAt }]
   chatWorldbookBindings: {} // normalizedChatId -> { wbName, charName, updatedAt }
 };
 
@@ -160,6 +161,54 @@ export function countOtherBindingsUsingWorldbook(wbName, excludeChatId = '') {
   return count;
 }
 
+export function listPendingDrafts() {
+  const store = getStore();
+  return Array.isArray(store.pendingDrafts) ? store.pendingDrafts : [];
+}
+
+export function savePendingDraft({ mode = 'new', draft, chatId = '', floor = -1 }) {
+  const name = String(draft?.name || '').trim();
+  if (!name) return null;
+  const store = getStore();
+  if (!Array.isArray(store.pendingDrafts)) store.pendingDrafts = [];
+  const low = name.toLowerCase();
+  const entry = {
+    mode: mode === 'update' ? 'update' : 'new',
+    draft: { ...draft, name },
+    chatId: normalizeChatKey(chatId),
+    floor: Number.isFinite(Number(floor)) ? Number(floor) : -1,
+    savedAt: Date.now()
+  };
+  store.pendingDrafts = [entry, ...store.pendingDrafts.filter((x) => String(x?.draft?.name || '').trim().toLowerCase() !== low)].slice(0, 30);
+  saveStore(store);
+  return entry;
+}
+
+export function findPendingDraftByName(name) {
+  const low = String(name || '').trim().toLowerCase();
+  if (!low) return null;
+  return listPendingDrafts().find((x) => String(x?.draft?.name || '').trim().toLowerCase() === low) || null;
+}
+
+export function removePendingDraftByName(name) {
+  const low = String(name || '').trim().toLowerCase();
+  if (!low) return;
+  const store = getStore();
+  if (!Array.isArray(store.pendingDrafts) || !store.pendingDrafts.length) return;
+  const next = store.pendingDrafts.filter((x) => String(x?.draft?.name || '').trim().toLowerCase() !== low);
+  if (next.length !== store.pendingDrafts.length) {
+    store.pendingDrafts = next;
+    saveStore(store);
+  }
+}
+
+export function clearAllPendingDrafts() {
+  const store = getStore();
+  if (!Array.isArray(store.pendingDrafts) || !store.pendingDrafts.length) return;
+  store.pendingDrafts = [];
+  saveStore(store);
+}
+
 export function listRecords() {
   const store = getStore();
   return Object.values(store.records || {}).sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
@@ -251,6 +300,10 @@ export function upsertRecord(input, { pushHistory = true } = {}) {
   };
 
   store.records[id] = record;
+  if (Array.isArray(store.pendingDrafts) && store.pendingDrafts.length) {
+    const low = cleanName.toLowerCase();
+    store.pendingDrafts = store.pendingDrafts.filter((x) => String(x?.draft?.name || '').trim().toLowerCase() !== low);
+  }
   saveStore(store);
   return { record, isUpdate: Boolean(existing) };
 }

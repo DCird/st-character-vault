@@ -181,24 +181,73 @@ export function parseArchiveBlocksFromText(rawText) {
   return blocks;
 }
 
-function makeBadgeNode(name, mode, onOpenRecord) {
+export function extractAllProtocolDraftsFromChat(chat) {
+  if (!Array.isArray(chat) || !chat.length) return [];
+  const byName = new Map();
+  for (let i = 0; i < chat.length; i++) {
+    const m = chat[i];
+    if (!m || m.is_system) continue;
+    const raw = String(m.mes || '');
+    if (!raw.includes('cv_archive_')) continue;
+    for (const blk of parseArchiveBlocksFromText(raw)) {
+      const low = blk.draft.name.toLowerCase();
+      byName.set(low, { mode: blk.mode, draft: blk.draft, floor: i });
+    }
+  }
+  return Array.from(byName.values());
+}
+
+function makeBadgeNode(blockOrName, mode, onOpenRecord, isSavedCheck = null) {
+  const draft = typeof blockOrName === 'object' && blockOrName ? blockOrName : null;
+  const name = draft?.name || String(blockOrName || '新角色');
+  const isSaved = typeof isSavedCheck === 'function' ? Boolean(isSavedCheck(name, mode)) : true;
+
   const wrap = document.createElement('div');
   wrap.className = 'cv-inline-badge-wrap';
   wrap.setAttribute('data-cv-badged', '1');
+  wrap.setAttribute('data-cv-char', name);
+  wrap.setAttribute('data-cv-mode', mode);
 
   const pill = document.createElement('button');
   pill.type = 'button';
-  pill.className = `cv-inline-badge ${mode === 'update' ? 'cv-inline-badge-upd' : ''}`;
-  const icon = mode === 'update' ? '↻' : '✦';
-  const verb = mode === 'update' ? '已自动更新角色档案' : '已自动收录角色档案';
-  pill.textContent = `${icon} ${verb}：${name}（点击查看）`;
+  if (!isSaved) {
+    pill.className = 'cv-inline-badge cv-inline-badge-pending';
+    pill.textContent = `⏳ 待验收角色草稿：${name}（点击恢复编辑 / 导入）`;
+  } else {
+    pill.className = `cv-inline-badge ${mode === 'update' ? 'cv-inline-badge-upd' : ''}`;
+    const icon = mode === 'update' ? '↻' : '✦';
+    const verb = mode === 'update' ? '已更新角色档案' : '已收录角色档案';
+    pill.textContent = `${icon} ${verb}：${name}（点击查看 / 编辑）`;
+  }
   pill.addEventListener('click', (ev) => {
     ev.preventDefault();
     ev.stopPropagation();
-    if (typeof onOpenRecord === 'function') onOpenRecord(name);
+    if (typeof onOpenRecord === 'function') {
+      onOpenRecord({ name, mode, draft });
+    }
   });
   wrap.appendChild(pill);
   return wrap;
+}
+
+export function refreshBadgesSavedState(isSavedCheck) {
+  if (typeof document === 'undefined' || typeof isSavedCheck !== 'function') return;
+  document.querySelectorAll('.cv-inline-badge-wrap[data-cv-char]').forEach((wrap) => {
+    const name = wrap.getAttribute('data-cv-char') || '';
+    const mode = wrap.getAttribute('data-cv-mode') || 'new';
+    const pill = wrap.querySelector('.cv-inline-badge');
+    if (!pill || !name) return;
+    const isSaved = Boolean(isSavedCheck(name, mode));
+    if (!isSaved) {
+      pill.className = 'cv-inline-badge cv-inline-badge-pending';
+      pill.textContent = `⏳ 待验收角色草稿：${name}（点击恢复编辑 / 导入）`;
+    } else {
+      pill.className = `cv-inline-badge ${mode === 'update' ? 'cv-inline-badge-upd' : ''}`;
+      const icon = mode === 'update' ? '↻' : '✦';
+      const verb = mode === 'update' ? '已更新角色档案' : '已收录角色档案';
+      pill.textContent = `${icon} ${verb}：${name}（点击查看 / 编辑）`;
+    }
+  });
 }
 
 function extractVisibleLines(node) {
@@ -237,7 +286,7 @@ function isArchiveKvParagraph(text) {
  *   3. HTML-escaped &lt;cv_archive_new&gt;... text
  *   4. DOMPurify-stripped bare key-value lines (matched precisely via raw ctx.chat[mesid].mes!)
  */
-export function decorateProtocolBlocksInDom(onOpenRecord, chat = null) {
+export function decorateProtocolBlocksInDom(onOpenRecord, chat = null, isSavedCheck = null) {
   if (typeof document === 'undefined') return;
   const mesContainers = document.querySelectorAll('.mes');
 
@@ -260,7 +309,7 @@ export function decorateProtocolBlocksInDom(onOpenRecord, chat = null) {
       det.setAttribute('data-cv-folded', '1');
       det.style.display = 'none';
       for (const b of fallbackParsed) {
-        det.insertAdjacentElement('afterend', makeBadgeNode(b.draft.name, b.mode, onOpenRecord));
+        det.insertAdjacentElement('afterend', makeBadgeNode(b.draft, b.mode, onOpenRecord, isSavedCheck));
       }
     }
 
@@ -270,10 +319,9 @@ export function decorateProtocolBlocksInDom(onOpenRecord, chat = null) {
       if (node.getAttribute('data-cv-folded') === '1') continue;
       const mode = node.tagName.toLowerCase() === 'cv_archive_update' ? 'update' : 'new';
       const parsed = parseKvBody(node.textContent || '');
-      const charName = parsed?.name || '新角色';
       node.setAttribute('data-cv-folded', '1');
       node.style.display = 'none';
-      node.insertAdjacentElement('afterend', makeBadgeNode(charName, mode, onOpenRecord));
+      node.insertAdjacentElement('afterend', makeBadgeNode(parsed || '新角色', mode, onOpenRecord, isSavedCheck));
     }
 
     // Case 3: HTML-escaped &lt;cv_archive_new&gt;...&lt;/cv_archive_new&gt;
@@ -281,21 +329,20 @@ export function decorateProtocolBlocksInDom(onOpenRecord, chat = null) {
       const html = mes.innerHTML;
       const escapedRe = /&lt;(cv_archive_new|cv_archive_update)(?:\s[^&]*)?&gt;([\s\S]*?)&lt;\/\1&gt;/gi;
       if (escapedRe.test(html)) {
-        const names = [];
+        const infos = [];
         mes.innerHTML = html.replace(escapedRe, (_, tagName, inner) => {
           const mode = tagName.toLowerCase() === 'cv_archive_update' ? 'update' : 'new';
           const plain = inner.replace(/<br\s*\/?>/gi, '\n').replace(/<[^>]+>/g, '');
           const parsed = parseKvBody(plain);
-          const cname = parsed?.name || '新角色';
-          const idx = names.length;
-          names.push({ cname, mode });
+          const idx = infos.length;
+          infos.push({ draft: parsed || { name: '新角色' }, mode });
           return `<span class="cv-inline-slot" data-cv-slot="${idx}"></span>`;
         });
         mes.setAttribute('data-cv-text-checked', '1');
         mes.querySelectorAll('.cv-inline-slot').forEach((slot) => {
           const idx = Number(slot.getAttribute('data-cv-slot'));
-          const info = names[idx];
-          if (info) slot.replaceWith(makeBadgeNode(info.cname, info.mode, onOpenRecord));
+          const info = infos[idx];
+          if (info) slot.replaceWith(makeBadgeNode(info.draft, info.mode, onOpenRecord, isSavedCheck));
         });
       }
     }
@@ -334,7 +381,7 @@ export function decorateProtocolBlocksInDom(onOpenRecord, chat = null) {
 
       if (hidAny || rawBlocks.length) {
         for (const blk of rawBlocks) {
-          mes.appendChild(makeBadgeNode(blk.draft.name, blk.mode, onOpenRecord));
+          mes.appendChild(makeBadgeNode(blk.draft, blk.mode, onOpenRecord, isSavedCheck));
         }
       }
     }
