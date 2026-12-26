@@ -918,7 +918,7 @@ export function openVaultModal(initialTab = 'library') {
 
   const header = el('div', 'cv-header');
   const titleWrap = el('div', 'cv-title');
-  titleWrap.append(el('span', '', '万界角色档案库'), el('span', 'cv-badge-ver', 'v1.4.3 独立版'));
+  titleWrap.append(el('span', '', '万界角色档案库'), el('span', 'cv-badge-ver', 'v1.4.4 独立版'));
   const closeBtn = el('button', 'cv-btn cv-btn-sm', '关闭');
   closeBtn.type = 'button';
   header.append(titleWrap, closeBtn);
@@ -1677,7 +1677,7 @@ export function openVaultModal(initialTab = 'library') {
     maxTokInp.min = '300';
     maxTokInp.max = '8000';
     maxTokInp.style.width = '100px';
-    maxTokInp.value = String(api.maxTokens ?? 1200);
+    maxTokInp.value = String(api.maxTokens ?? 2000);
     numRow.append(el('span', 'cv-muted', '温度：'), tempInp, el('span', 'cv-muted', '最大Token：'), maxTokInp);
 
     const f1 = el('label', 'cv-field');
@@ -1948,7 +1948,7 @@ export function openVaultModal(initialTab = 'library') {
       s.api.apiKey = keyInp.value.trim();
       s.api.model = modelInp.value.trim();
       s.api.temperature = parseFloat(tempInp.value) || 0.5;
-      s.api.maxTokens = parseInt(maxTokInp.value, 10) || 1200;
+      s.api.maxTokens = parseInt(maxTokInp.value, 10) || 2000;
       s.archiveMode = modeSel.value;
       s.defaultTemplate = tplSel.value;
       s.portraitMaxSide = parseInt(sideSel.value, 10) || 360;

@@ -35,7 +35,7 @@ export const DEFAULT_SETTINGS = {
     apiKey: '',
     model: '',
     temperature: 0.5,
-    maxTokens: 1200
+    maxTokens: 2000
   },
   records: {}, // id -> CharacterRecord
   chatWorldbookBindings: {} // normalizedChatId -> { wbName, charName, updatedAt }

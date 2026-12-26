@@ -1,5 +1,6 @@
 import { getSTContext, getStore } from './storage.js';
 import { getTavernHelper } from './worldbook.js';
+import { parseArchiveBlocksFromText } from './protocol.js';
 import { addLog } from './logger.js';
 
 function normalizeBaseUrl(raw) {
@@ -39,7 +40,7 @@ export async function fetchCustomModels(apiCfg) {
     .sort();
 }
 
-export async function callLlmJson({ systemPrompt, userPrompt, signal }) {
+export async function callLlmJson({ systemPrompt, userPrompt, signal, minTokens = 0 }) {
   const store = getStore();
   const api = store.api || {};
   const useCustom = api.provider === 'custom' && normalizeBaseUrl(api.baseUrl) && api.model;
@@ -52,10 +53,11 @@ export async function callLlmJson({ systemPrompt, userPrompt, signal }) {
     const headers = { 'Content-Type': 'application/json' };
     if (api.apiKey) headers.Authorization = `Bearer ${api.apiKey.trim()}`;
 
+    const cfgTokens = Number.isFinite(Number(api.maxTokens)) ? Number(api.maxTokens) : 2000;
     const body = {
       model: api.model.trim(),
       temperature: Number.isFinite(Number(api.temperature)) ? Number(api.temperature) : 0.5,
-      max_tokens: Number.isFinite(Number(api.maxTokens)) ? Number(api.maxTokens) : 1200,
+      max_tokens: Math.max(minTokens || 0, cfgTokens),
       messages: [
         { role: 'system', content: systemPrompt },
         { role: 'user', content: userPrompt }
@@ -150,6 +152,8 @@ export function collectChatContextForName(name, maxFloors = 10, maxChars = 4600)
     const clean = raw
       .replace(/<lust_dex>[\s\S]*?<\/lust_dex>/gi, '')
       .replace(/<dex_profile>[\s\S]*?<\/dex_profile>/gi, '')
+      .replace(/<details>\s*<summary>✦\s*角色档案<\/summary>[\s\S]*?<\/details>/gi, '')
+      .replace(/<(cv_archive_new|cv_archive_update)\b[^>]*>[\s\S]*?<\/\1>/gi, '')
       .replace(/\n{3,}/g, '\n\n')
       .trim();
     if (!clean) continue;
@@ -168,23 +172,30 @@ export async function aiGenerateProfile({ name, work = '', template = 'nsfw_hare
 
   const sys = [
     '你是专业角色绿灯建档助手。请严格只输出一个合法 JSON 对象，禁止输出任何解释文字或 Markdown 之外的多余内容。',
-    '所有字段必须客观描写角色本体，严禁出现 {{user}}、严禁出现第二人称“你/你的”、严禁写剧情流水账。',
+    '所有字段必须客观描写角色本体，严禁出现 {{user}}、严禁出现第二人称“你/你的”、严禁绑定特定搭档关系、严禁写剧情流水账。',
+    '内容质量底线：严禁敷衍缩水或只写干瘪一两句话；look、persona、extraField 三个核心长字段请使用中文分号「；」划分清晰层次，便于自动转为多行世界书排版。',
     existing
-      ? '本次为【增量演进更新】：请完整保留旧档案优秀人设底色与原味口癖，仅结合最新聊天记录补充或更新角色的新变化（如新形态、新敏感带、深化后的态度与能力）。'
-      : '本次为【新建档案】：请充分提炼角色原作设定及所给参考片段中的外貌、性格、自称、经典语料与能力。',
+      ? '本次为【增量演进更新】：必须完整保留旧档案优秀人设底色与原味口癖，严禁缩水或遗漏原有细节，仅结合最新聊天记录补充或更新角色的新变化（如新形态、新敏感带、深化后的态度与能力）。'
+      : '本次为【新建档案】：请充分提炼角色原作设定及所给参考片段中的外貌、体型、衣着配饰、原生性格底色、第一人称自称、时代语境口癖、经典语料与专属能力。',
     '必须返回以下精确 JSON 键（全字符串或字符串数组）：',
     JSON.stringify(
       {
         name: '角色正式名称',
         work: '原作文娱作品名称（原创填原创）',
-        keys: ['角色名', '常用简称或英文名'],
-        tags: ['可选分类标签或编队名'],
-        look: '发瞳体型、经典衣着与标志配饰',
-        persona: '原生性格底色、第一人称自称、时代语境与反差表现',
-        q1: '原味语料①：一句平时常态代表台词',
-        q2: isNsfw ? '原味语料②：一句羞耻嘴硬或撒娇反差台词' : '原味语料②：一句情绪波动或防备时的代表台词',
-        q3: isNsfw ? '原味语料③：一句高潮失神崩溃时的反差台词' : '原味语料③：一句动摇或流露真心时的代表台词',
-        extraField: isNsfw ? '敏感带分布、原作能力色欲化转译与专属助战技' : '核心背景、人际关系、秘密与代表能力'
+        keys: ['角色正式名', '常用简称', '外号', '英文或日文原名（3~5个便于绿灯触发）'],
+        tags: ['阵营或作品风格标签1', '性格定位标签2', '分类标签3'],
+        look: '（60~140字，分号分段）发色发型、瞳色眉眼与五官气质；身高体型与身材曲线特征；经典衣着款式材质与层次细节；标志配饰、武器或身体印记',
+        persona: '（80~160字，分号分段）原生性格底色与核心执念/价值观；明确的第一人称自称、时代语境与招牌口癖/句式特征；外在伪装与动摇/亲密时的反差表现及防 OOC 锚点',
+        q1: '原味语料①：一句平时常态极具人物辨识度的代表台词',
+        q2: isNsfw
+          ? '原味语料②：一句极具辨识度的羞耻嘴硬或撒娇反差台词（带语气停顿与口癖）'
+          : '原味语料②：一句极具辨识度的情绪波动或防备时的代表台词（带语气停顿与口癖）',
+        q3: isNsfw
+          ? '原味语料③：一句高潮失神崩溃时仍贴合原身份的反差台词'
+          : '原味语料③：一句动摇、失态或流露真心时的代表台词',
+        extraField: isNsfw
+          ? '（80~160字，分号分段）敏感带分布与受刺激时的生理/神态反应；原作能力色欲化转译机制；专属助战技或特殊体质表现'
+          : '（80~160字，分号分段）核心身世背景与立场阵营；关键人际关系与隐藏秘密/弱点；代表性能力、武器或招牌招式细节'
       },
       null,
       2
@@ -218,7 +229,7 @@ export async function aiGenerateProfile({ name, work = '', template = 'nsfw_hare
     parts.push(`历史聊天记录中涉及该角色的片段：\n${snippets}`);
   }
 
-  const res = await callLlmJson({ systemPrompt: sys, userPrompt: parts.join('\n\n'), signal });
+  const res = await callLlmJson({ systemPrompt: sys, userPrompt: parts.join('\n\n'), signal, minTokens: 1800 });
   return {
     name: String(res.name || name || '').trim(),
     work: String(res.work || work || '').trim(),
@@ -262,6 +273,15 @@ export function localPreExtractCharacters(chatSlice, existingSet) {
         const low = name.toLowerCase();
         if (!name || existingSet.has(low) || found.has(low)) continue;
         found.set(low, { name, work, source: '本地秒提' });
+      }
+    }
+    if (raw.includes('cv_archive_')) {
+      for (const blk of parseArchiveBlocksFromText(raw)) {
+        const name = String(blk?.draft?.name || '').trim();
+        const work = String(blk?.draft?.work || '').trim();
+        const low = name.toLowerCase();
+        if (!name || existingSet.has(low) || found.has(low)) continue;
+        found.set(low, { name, work, source: '协议块秒提' });
       }
     }
   }
@@ -309,6 +329,8 @@ export async function scanChatCharactersInRange({
         const clean = String(m.mes || '')
           .replace(/<lust_dex>[\s\S]*?<\/lust_dex>/gi, '')
           .replace(/<dex_profile>[\s\S]*?<\/dex_profile>/gi, '')
+          .replace(/<details>\s*<summary>✦\s*角色档案<\/summary>[\s\S]*?<\/details>/gi, '')
+          .replace(/<(cv_archive_new|cv_archive_update)\b[^>]*>[\s\S]*?<\/\1>/gi, '')
           .trim();
         if (!clean) return '';
         const excerpt = clean.length > 900 ? `${clean.slice(0, 480)}\n…\n${clean.slice(-380)}` : clean;
