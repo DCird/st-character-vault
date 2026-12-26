@@ -36,6 +36,8 @@ const MENU_ITEM_ID = 'cv-ext-menu-item';
 
 let isMounted = false;
 let menuObserver = null;
+let chatObserver = null;
+let decorateTimer = null;
 let protocolBindTimer = null;
 const eventCleanups = [];
 const processedBlockKeys = new Set();
@@ -151,10 +153,22 @@ function scheduleEnsureProtocolBound(delayMs = 800) {
   }, delayMs);
 }
 
-function scheduleDecorateDom() {
-  setTimeout(() => {
-    decorateProtocolBlocksInDom((charName) => openVaultModalForRecord(charName));
-  }, 120);
+function scheduleDecorateDom(delayMs = 90) {
+  if (decorateTimer) clearTimeout(decorateTimer);
+  decorateTimer = setTimeout(() => {
+    const ctx = getSTContext();
+    decorateProtocolBlocksInDom((charName) => openVaultModalForRecord(charName), ctx?.chat || null);
+  }, delayMs);
+}
+
+function attachChatDomObserver() {
+  if (chatObserver || typeof MutationObserver === 'undefined') return;
+  const chatEl = document.getElementById('chat');
+  if (!chatEl) return;
+  chatObserver = new MutationObserver(() => {
+    scheduleDecorateDom(80);
+  });
+  chatObserver.observe(chatEl, { childList: true, subtree: true });
 }
 
 async function handleAutoArchiveFromLatestReply() {
@@ -335,9 +349,13 @@ function initExtension() {
     menuObserver.observe(document.body, { childList: true, subtree: true });
   }
   attachHostEvents();
-  setTimeout(() => snapshotCurrentChatBinding(), 600);
+  attachChatDomObserver();
+  setTimeout(() => {
+    attachChatDomObserver();
+    snapshotCurrentChatBinding();
+  }, 600);
   scheduleEnsureProtocolBound(1200);
-  scheduleDecorateDom();
+  scheduleDecorateDom(300);
 }
 
 function teardownExtension() {
@@ -347,9 +365,17 @@ function teardownExtension() {
     clearTimeout(protocolBindTimer);
     protocolBindTimer = null;
   }
+  if (decorateTimer) {
+    clearTimeout(decorateTimer);
+    decorateTimer = null;
+  }
   if (menuObserver) {
     menuObserver.disconnect();
     menuObserver = null;
+  }
+  if (chatObserver) {
+    chatObserver.disconnect();
+    chatObserver = null;
   }
   while (eventCleanups.length) {
     const fn = eventCleanups.pop();

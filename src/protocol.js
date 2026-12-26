@@ -27,6 +27,7 @@ export function buildProtocolWorldbookContent(templateType = 'nsfw_harem') {
     '固定输出格式:',
     '  位置: "严格置于整条回复的最末尾，正文结束后空一行输出，不要包裹 Markdown 代码块"',
     '  字段模板: |-',
+    '    <details><summary>✦ 角色档案</summary>',
     '    <cv_archive_new>',
     '    name: 角色正式名',
     '    work: 原作文娱作品名（原创填「原创」）',
@@ -39,6 +40,7 @@ export function buildProtocolWorldbookContent(templateType = 'nsfw_harem') {
     `    q3: ${q3Desc}`,
     `    extra: ${extraDesc}`,
     '    </cv_archive_new>',
+    '    </details>',
     '',
     '写作约束:',
     '  - "字段内容严格客观描写角色自身，禁止出现第二人称称谓或绑定特定搭档关系"',
@@ -188,15 +190,70 @@ function makeBadgeNode(name, mode, onOpenRecord) {
   return wrap;
 }
 
+function extractVisibleLines(node) {
+  const html = typeof node?.innerHTML === 'string' ? node.innerHTML : '';
+  if (html && /<br\s*\/?>|<\/p>|<\/div>|<\/li>/i.test(html)) {
+    return html
+      .replace(/<br\s*\/?>/gi, '\n')
+      .replace(/<\/(?:p|div|li)>/gi, '\n')
+      .replace(/<[^>]+>/g, '');
+  }
+  return String(node?.textContent || '');
+}
+
+const ARCHIVE_KV_LINE_RE = /^(?:name|work|keys|tags|look|persona|q1|q2|q3|extra|extrafield|名称|角色名|角色名称|作品|原作|原作出处|关键词|触发词|别名|标签|分组|外貌|外形|外貌身材|外形与配饰|性格|性格底色|人设|常态台词|语料1|羞耻台词|反差台词|情绪台词|语料2|失神台词|高潮台词|动摇台词|语料3|敏感带|能力|专属能力|背景能力)\s*[:：]/i;
+
+function isArchiveKvParagraph(text) {
+  const lines = String(text || '')
+    .replace(/\r\n/g, '\n')
+    .split('\n')
+    .map((s) => s.trim())
+    .filter(Boolean);
+  if (!lines.length) return false;
+  let hits = 0;
+  for (const ln of lines) {
+    if (ARCHIVE_KV_LINE_RE.test(ln)) hits++;
+  }
+  return hits >= 2 || (hits >= 1 && lines.length <= 2 && /^(?:name|work|keys|tags|q1|q2|q3|extra)\s*[:：]/i.test(lines[0]));
+}
+
 /**
  * Minimalist DOM decoration: collapses raw <cv_archive_new>/<cv_archive_update> tags inside
  * rendered SillyTavern .mes_text nodes into sleek clickable pills WITHOUT modifying message text!
+ * Handles all 4 SillyTavern Markdown/DOMPurify rendering paths:
+ *   1. <details> wrapped blocks
+ *   2. Preserved custom <cv_archive_new>/<cv_archive_update> DOM elements
+ *   3. HTML-escaped &lt;cv_archive_new&gt;... text
+ *   4. DOMPurify-stripped bare key-value lines (matched precisely via raw ctx.chat[mesid].mes!)
  */
-export function decorateProtocolBlocksInDom(onOpenRecord) {
+export function decorateProtocolBlocksInDom(onOpenRecord, chat = null) {
   if (typeof document === 'undefined') return;
-  const mesNodes = document.querySelectorAll('.mes_text');
-  for (const mes of mesNodes) {
-    // Case 1: SillyTavern rendered custom tags as actual DOM elements
+  const mesContainers = document.querySelectorAll('.mes');
+
+  for (const container of mesContainers) {
+    const mes = container.querySelector('.mes_text');
+    if (!mes) continue;
+
+    // Case 1: <details> wrapper containing archive block
+    const detailsList = mes.querySelectorAll('details');
+    for (const det of detailsList) {
+      if (det.getAttribute('data-cv-folded') === '1') continue;
+      const txt = extractVisibleLines(det);
+      if (!isArchiveKvParagraph(txt) && !txt.includes('cv_archive_')) continue;
+      const parsedBlocks = parseArchiveBlocksFromText(txt);
+      const fallbackParsed = parsedBlocks.length ? parsedBlocks : (() => {
+        const kv = parseKvBody(txt.replace(/^✦\s*角色档案\s*/i, ''));
+        return kv ? [{ mode: 'new', draft: kv }] : [];
+      })();
+      if (!fallbackParsed.length) continue;
+      det.setAttribute('data-cv-folded', '1');
+      det.style.display = 'none';
+      for (const b of fallbackParsed) {
+        det.insertAdjacentElement('afterend', makeBadgeNode(b.draft.name, b.mode, onOpenRecord));
+      }
+    }
+
+    // Case 2: Preserved custom elements <cv_archive_new> / <cv_archive_update>
     const customEls = mes.querySelectorAll('cv_archive_new, cv_archive_update');
     for (const node of customEls) {
       if (node.getAttribute('data-cv-folded') === '1') continue;
@@ -205,14 +262,13 @@ export function decorateProtocolBlocksInDom(onOpenRecord) {
       const charName = parsed?.name || '新角色';
       node.setAttribute('data-cv-folded', '1');
       node.style.display = 'none';
-      const badge = makeBadgeNode(charName, mode, onOpenRecord);
-      node.insertAdjacentElement('afterend', badge);
+      node.insertAdjacentElement('afterend', makeBadgeNode(charName, mode, onOpenRecord));
     }
 
-    // Case 2: SillyTavern HTML-escaped the tags inside text / <p> / <pre> / <code>
+    // Case 3: HTML-escaped &lt;cv_archive_new&gt;...&lt;/cv_archive_new&gt;
     if (mes.getAttribute('data-cv-text-checked') !== '1' && mes.textContent?.includes('<cv_archive_')) {
       const html = mes.innerHTML;
-      const escapedRe = /&lt;(cv_archive_new|cv_archive_update)&gt;([\s\S]*?)&lt;\/\1&gt;/gi;
+      const escapedRe = /&lt;(cv_archive_new|cv_archive_update)(?:\s[^&]*)?&gt;([\s\S]*?)&lt;\/\1&gt;/gi;
       if (escapedRe.test(html)) {
         const names = [];
         mes.innerHTML = html.replace(escapedRe, (_, tagName, inner) => {
@@ -230,6 +286,45 @@ export function decorateProtocolBlocksInDom(onOpenRecord) {
           const info = names[idx];
           if (info) slot.replaceWith(makeBadgeNode(info.cname, info.mode, onOpenRecord));
         });
+      }
+    }
+
+    // Case 4: DOMPurify stripped <cv_archive_new> tags, leaving bare "name: ...\nwork: ..." lines!
+    // Use raw chat[mesid].mes as exact ground truth so normal story prose is NEVER touched.
+    if (Array.isArray(chat) && !mes.querySelector('.cv-inline-badge-wrap')) {
+      const mesIdAttr = container.getAttribute('mesid');
+      const idx = mesIdAttr !== null ? Number(mesIdAttr) : -1;
+      const rawMes = idx >= 0 && chat[idx] ? String(chat[idx].mes || '') : '';
+      if (!rawMes.includes('cv_archive_')) continue;
+
+      const rawBlocks = parseArchiveBlocksFromText(rawMes);
+      if (!rawBlocks.length) continue;
+
+      const children = Array.from(mes.children);
+      let hidAny = false;
+
+      for (const child of children) {
+        if (child.classList?.contains('cv-inline-badge-wrap')) continue;
+        const txt = extractVisibleLines(child);
+        if (isArchiveKvParagraph(txt)) {
+          child.style.display = 'none';
+          child.setAttribute('data-cv-folded', '1');
+          hidAny = true;
+        } else if (/(?:^|\n)\s*(?:name|名称)\s*[:：]/i.test(txt) && /(?:work|keys|look|persona|q1|extra)\s*[:：]/i.test(txt)) {
+          // Mixed paragraph (story text + archive lines separated by <br> without blank line)
+          const html = child.innerHTML;
+          const cutIdx = html.search(/(?:<br\s*\/?>|\n)\s*(?:name|名称)\s*[:：]/i);
+          if (cutIdx > 0) {
+            child.innerHTML = html.slice(0, cutIdx);
+            hidAny = true;
+          }
+        }
+      }
+
+      if (hidAny || rawBlocks.length) {
+        for (const blk of rawBlocks) {
+          mes.appendChild(makeBadgeNode(blk.draft.name, blk.mode, onOpenRecord));
+        }
       }
     }
   }
