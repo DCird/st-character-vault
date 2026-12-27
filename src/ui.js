@@ -1161,7 +1161,7 @@ export function openVaultModal(initialTab = 'library') {
   const masterBadge = el('span', 'cv-badge-ver', '');
   const updateHeaderState = () => {
     const enabled = getStore().pluginEnabled !== false;
-    masterBadge.textContent = enabled ? 'v1.6.1 独立版' : 'v1.6.1 · 总开关已关';
+    masterBadge.textContent = enabled ? 'v1.6.2 独立版' : 'v1.6.2 · 总开关已关';
     masterBadge.style.background = enabled ? 'rgba(255, 255, 255, 0.2)' : 'rgba(244, 63, 94, 0.85)';
   };
   titleWrap.append(el('span', '', '万界角色档案库'), masterBadge);

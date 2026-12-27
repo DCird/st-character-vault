@@ -48,7 +48,7 @@ export const DEFAULT_SETTINGS = {
   archiveMode: 'review', // 'auto' | 'review'
   defaultTemplate: 'nsfw_harem', // builtin or custom template id
   libraryViewMode: 'card', // 'card' | 'compact'
-  autoSyncOnMention: false,
+  autoSyncOnMention: true,
   autoBindProtocolWorldbook: true,
   promptDeleteChatWorldbookOnChatDelete: true,
   autoFetchPortrait: true,
@@ -589,6 +589,11 @@ export function upsertRecord(input, { pushHistory = true } = {}) {
     store.pendingDrafts = store.pendingDrafts.filter((x) => String(x?.draft?.name || '').trim().toLowerCase() !== low);
   }
   saveStore(store);
+  try {
+    if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
+      window.dispatchEvent(new CustomEvent('cv:records-changed'));
+    }
+  } catch (_) {}
   return { record, isUpdate: Boolean(existing) };
 }
 
@@ -608,6 +613,11 @@ export async function deleteRecord(id) {
   if (!rec) return null;
   delete store.records[id];
   saveStore(store);
+  try {
+    if (typeof window !== 'undefined' && typeof window.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
+      window.dispatchEvent(new CustomEvent('cv:records-changed'));
+    }
+  } catch (_) {}
   try {
     await deletePortrait(id);
   } catch (_) {}

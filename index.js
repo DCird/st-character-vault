@@ -46,6 +46,7 @@ const eventCleanups = [];
 const processedBlockKeys = new Set();
 let lastActiveChat = { chatId: '', wbName: '', charName: '' };
 let stateChangeListener = null;
+let recordsChangeListener = null;
 
 function isPluginActive() {
   return getStore().pluginEnabled !== false;
@@ -273,6 +274,37 @@ async function handleAutoArchiveFromLatestReply() {
     processedBlockKeys.add(dedupKey);
 
     const existing = findRecordByName(blk.draft.name);
+
+    // Hard anti-duplicate guard: if AI emitted <cv_archive_new> for an ALREADY archived character,
+    // NEVER overwrite or pop a redundant modal — reuse the polished existing Vault archive & sync to current chat!
+    if (blk.mode === 'new' && existing) {
+      let newlySynced = false;
+      if (hasWorldbookWriteCapability()) {
+        try {
+          const syncedSet = await getSyncedNameSet();
+          if (!syncedSet.has(existing.name)) {
+            await syncRecordToChatWorldbook(existing);
+            newlySynced = true;
+          }
+        } catch (e) {
+          addLog('error', `复用主库档案同步失败「${existing.name}」`, e.message || String(e));
+        }
+      }
+      addLog(
+        'info',
+        `已拦截重复建档「${existing.name}」`,
+        newlySynced ? '主档案库已有该角色，已直接复用原档并同步至当前聊天世界书' : '主档案库已有该角色且本聊已启用，已跳过重复建档'
+      );
+      showToast(
+        newlySynced
+          ? `✦ 已复用主库现成档案「${existing.name}」并同步本聊（跳过重复建档）`
+          : `✦ 「${existing.name}」已在主档案库中，已自动跳过重复建档`,
+        'info'
+      );
+      refreshBadgesSavedState(isCharacterSavedInVault);
+      continue;
+    }
+
     const mergedDraft = {
       ...blk.draft,
       template: existing?.template || tpl
@@ -338,6 +370,7 @@ async function handleAutoSyncOnMessage() {
     .join('\n');
   if (!recentText) return;
 
+  const recentLower = recentText.toLowerCase();
   const synced = await getSyncedNameSet();
   const records = listRecords();
   let newlySynced = 0;
@@ -345,7 +378,7 @@ async function handleAutoSyncOnMessage() {
   for (const rec of records) {
     if (synced.has(rec.name)) continue;
     const keys = Array.isArray(rec.keys) && rec.keys.length ? rec.keys : [rec.name];
-    if (keys.some((k) => k && recentText.includes(k))) {
+    if (keys.some((k) => k && recentLower.includes(String(k).toLowerCase()))) {
       try {
         await syncRecordToChatWorldbook(rec);
         newlySynced++;
@@ -442,6 +475,10 @@ function initExtension() {
     stateChangeListener = () => syncPluginRuntimeState();
     window.addEventListener('cv:plugin-state-changed', stateChangeListener);
   }
+  if (!recordsChangeListener) {
+    recordsChangeListener = () => scheduleEnsureProtocolBound(700);
+    window.addEventListener('cv:records-changed', recordsChangeListener);
+  }
   updateWandMenuLabel();
   setTimeout(() => {
     applyBindingEvaluation({ isNewChat: false });
@@ -454,6 +491,10 @@ function teardownExtension() {
   if (stateChangeListener) {
     window.removeEventListener('cv:plugin-state-changed', stateChangeListener);
     stateChangeListener = null;
+  }
+  if (recordsChangeListener) {
+    window.removeEventListener('cv:records-changed', recordsChangeListener);
+    recordsChangeListener = null;
   }
   if (protocolBindTimer) {
     clearTimeout(protocolBindTimer);

@@ -1,4 +1,4 @@
-import { formatRecordToWorldbookXmlYaml, getSTContext, recordChatWorldbookBinding } from './storage.js';
+import { formatRecordToWorldbookXmlYaml, getSTContext, listRecords, recordChatWorldbookBinding } from './storage.js';
 import { PROTOCOL_ENTRY_NAME, buildProtocolWorldbookContent } from './protocol.js';
 
 const SOURCE_TAG = 'st-character-vault';
@@ -299,7 +299,10 @@ export async function syncProtocolEntryToChatWorldbook(templateType = 'nsfw_hare
   if (!wbName) return { ok: false, reason: 'no_chat_wb' };
   trackCurrentChatBinding(wbName);
 
-  const content = buildProtocolWorldbookContent(templateType);
+  const content = buildProtocolWorldbookContent(
+    templateType,
+    listRecords().map((r) => r.name)
+  );
   const entries = await th.getWorldbook(wbName);
   const existing = Array.isArray(entries)
     ? entries.find((e) => e?.name === PROTOCOL_ENTRY_NAME || e?.extra?.kind === PROTOCOL_KIND)

@@ -1,4 +1,4 @@
-import { getTemplateSpec } from './storage.js';
+import { getTemplateSpec, listRecords } from './storage.js';
 
 // ========================
 // Auto-Archive Protocol Worldbook Builder, Message Detector & Minimalist DOM Badge Decorator
@@ -13,7 +13,7 @@ function cleanPromptLine(s) {
     .trim();
 }
 
-export function buildProtocolWorldbookContent(templateType = 'nsfw_harem') {
+export function buildProtocolWorldbookContent(templateType = 'nsfw_harem', existingNames = null) {
   const tpl = getTemplateSpec(templateType);
   const rulesText = cleanPromptLine(tpl.promptRules);
   const lookDesc = cleanPromptLine(tpl.lookHint);
@@ -23,6 +23,13 @@ export function buildProtocolWorldbookContent(templateType = 'nsfw_harem') {
   const q3Desc = cleanPromptLine(tpl.q3Hint);
   const extraDesc = cleanPromptLine(tpl.extraHint);
 
+  const namesList = Array.isArray(existingNames)
+    ? existingNames
+    : listRecords().map((r) => String(r?.name || '').trim()).filter(Boolean);
+  const existingRosterLine = namesList.length
+    ? cleanPromptLine(namesList.slice(0, 160).join('、'))
+    : '暂无';
+
   return [
     '<vault_auto_archive_protocol>',
     '协议定位:',
@@ -31,11 +38,15 @@ export function buildProtocolWorldbookContent(templateType = 'nsfw_harem') {
     ...(rulesText ? [`  模板专项指令: "${rulesText}"`] : []),
     '  独立性: "仅在回复最末尾按固定格式附带折叠标签块，绝不打断正文叙事，正文中绝不提及系统、世界书、建档或插件概念"',
     '',
+    '主档案库已收录防重名单:',
+    `  已收录角色名单: "${existingRosterLine}"`,
+    '  名单防重铁律: "凡已出现在「已收录角色名单」中的角色，无论是否首次在本轮聊天出场，严禁再次输出 <cv_archive_new> 重复建档；外部档案库会自动复用并同步其既有档案；仅当其发生永久性重大形态、能力或性格蜕变时才允许输出 <cv_archive_update>"',
+    '',
     '触发时机:',
     '  新建档案标签: "<cv_archive_new>...</cv_archive_new>"',
     '  新建条件:',
-    '    - "仅当本轮回复中首次正式登场一名具名关键角色，且当前上下文/世界书中尚未存在该角色的独立档案时输出"',
-    '    - "无名路人、一次性背景板或已建档且无重大变化的角色严禁重复输出"',
+    '    - "仅当本轮回复中首次正式登场一名具名关键角色，且该角色既不在「已收录角色名单」中，也尚未存在独立世界书档案时输出"',
+    '    - "无名路人、一次性背景板或已在「已收录角色名单」中的角色严禁输出 <cv_archive_new>"',
     '  更新档案标签: "<cv_archive_update>...</cv_archive_update>"',
     '  更新条件:',
     '    - "当已建档角色发生永久性重大外貌变化、新形态觉醒、新敏感带开发、核心性格转折或标志能力蜕变时触发【增量演进更新】"',
