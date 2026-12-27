@@ -175,7 +175,9 @@ export function applyFloatingButtonStyle() {
   const el = document.getElementById(FAB_ID);
   if (!el) return;
   const store = getStore();
-  el.style.display = store.showFloatingButton ? 'flex' : 'none';
+  const active = store.pluginEnabled !== false && store.showFloatingButton !== false;
+  el.style.display = active ? 'flex' : 'none';
+  if (!active) return;
   renderFabVisual(el, store.fab || {});
   applyFabPosition(el, false);
   scheduleAutoDock(el);

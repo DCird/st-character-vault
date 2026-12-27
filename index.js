@@ -1,5 +1,6 @@
 import {
   countOtherBindingsUsingWorldbook,
+  evaluateBindingForCurrentChat,
   findPendingDraftByName,
   findRecordByName,
   getChatWorldbookBinding,
@@ -22,7 +23,7 @@ import {
   syncRecordToChatWorldbook
 } from './src/worldbook.js';
 import { decorateProtocolBlocksInDom, parseArchiveBlocksFromText, refreshBadgesSavedState } from './src/protocol.js';
-import { mountFloatingButton, unmountFloatingButton } from './src/fab.js';
+import { applyFloatingButtonStyle, mountFloatingButton, unmountFloatingButton } from './src/fab.js';
 import { addLog } from './src/logger.js';
 import {
   closeVaultModal,
@@ -44,8 +45,63 @@ let protocolBindTimer = null;
 const eventCleanups = [];
 const processedBlockKeys = new Set();
 let lastActiveChat = { chatId: '', wbName: '', charName: '' };
+let stateChangeListener = null;
+
+function isPluginActive() {
+  return getStore().pluginEnabled !== false;
+}
+
+function updateWandMenuLabel() {
+  const item = document.getElementById(MENU_ITEM_ID);
+  if (!item) return;
+  const span = item.querySelector('span');
+  if (span) span.textContent = isPluginActive() ? '万界角色档案库' : '万界角色档案库 (已关)';
+}
+
+function syncPluginRuntimeState() {
+  applyFloatingButtonStyle();
+  updateWandMenuLabel();
+  if (!isPluginActive()) {
+    if (protocolBindTimer) {
+      clearTimeout(protocolBindTimer);
+      protocolBindTimer = null;
+    }
+    if (decorateTimer) {
+      clearTimeout(decorateTimer);
+      decorateTimer = null;
+    }
+    if (chatObserver) {
+      chatObserver.disconnect();
+      chatObserver = null;
+    }
+    return;
+  }
+  attachChatDomObserver();
+  snapshotCurrentChatBinding();
+  scheduleEnsureProtocolBound(450);
+  scheduleDecorateDom(120);
+}
+
+function applyBindingEvaluation({ isNewChat = false } = {}) {
+  const res = evaluateBindingForCurrentChat({ isNewChat });
+  if (res.changed) {
+    if (res.enabled) {
+      addLog(
+        'info',
+        '按绑定规则自动开启插件总开关',
+        res.reason === 'bound_character_new_chat'
+          ? `绑定角色卡「${res.target?.charName || res.target?.charAvatar}」开启了新聊天`
+          : `进入已绑定的${res.reason === 'bound_character' ? '角色卡' : '指定聊天'}`
+      );
+    } else {
+      addLog('info', '按绑定规则自动关闭插件总开关（休眠）', '当前角色卡与聊天未在绑定列表内');
+    }
+  }
+  syncPluginRuntimeState();
+}
 
 function snapshotCurrentChatBinding() {
+  if (!isPluginActive()) return;
   const ctx = getSTContext();
   const chatId = normalizeChatKey(ctx?.chatId || '');
   if (!chatId) return;
@@ -58,6 +114,7 @@ function snapshotCurrentChatBinding() {
 }
 
 async function handleChatDeletedPrompt(deletedChatArg) {
+  if (!isPluginActive()) return;
   const store = getStore();
   if (store.promptDeleteChatWorldbookOnChatDelete === false) return;
 
@@ -138,9 +195,10 @@ function mountWandMenuEntry() {
 
 function scheduleEnsureProtocolBound(delayMs = 800) {
   if (protocolBindTimer) clearTimeout(protocolBindTimer);
+  if (!isPluginActive()) return;
   protocolBindTimer = setTimeout(async () => {
     const store = getStore();
-    if (!store.autoBindProtocolWorldbook || !hasWorldbookWriteCapability()) return;
+    if (!isPluginActive() || !store.autoBindProtocolWorldbook || !hasWorldbookWriteCapability()) return;
     const ctx = getSTContext();
     if (!ctx?.chat?.length && !ctx?.characterId) return;
     try {
@@ -163,7 +221,9 @@ function isCharacterSavedInVault(name, mode = 'new') {
 
 function scheduleDecorateDom(delayMs = 90) {
   if (decorateTimer) clearTimeout(decorateTimer);
+  if (!isPluginActive()) return;
   decorateTimer = setTimeout(() => {
+    if (!isPluginActive()) return;
     const ctx = getSTContext();
     decorateProtocolBlocksInDom(
       (payload) => openVaultModalForRecord(payload),
@@ -174,16 +234,17 @@ function scheduleDecorateDom(delayMs = 90) {
 }
 
 function attachChatDomObserver() {
-  if (chatObserver || typeof MutationObserver === 'undefined') return;
+  if (!isPluginActive() || chatObserver || typeof MutationObserver === 'undefined') return;
   const chatEl = document.getElementById('chat');
   if (!chatEl) return;
   chatObserver = new MutationObserver(() => {
-    scheduleDecorateDom(80);
+    if (isPluginActive()) scheduleDecorateDom(80);
   });
   chatObserver.observe(chatEl, { childList: true, subtree: true });
 }
 
 async function handleAutoArchiveFromLatestReply() {
+  if (!isPluginActive()) return;
   const ctx = getSTContext();
   const chat = Array.isArray(ctx?.chat) ? ctx.chat : [];
   if (!chat.length) return;
@@ -263,6 +324,7 @@ async function handleAutoArchiveFromLatestReply() {
 }
 
 async function handleAutoSyncOnMessage() {
+  if (!isPluginActive()) return;
   const store = getStore();
   if (!store.autoSyncOnMention || !hasWorldbookWriteCapability()) return;
 
@@ -313,6 +375,7 @@ function attachHostEvents() {
   };
 
   bind(evTypes.MESSAGE_RECEIVED, () => {
+    if (!isPluginActive()) return;
     snapshotCurrentChatBinding();
     handleAutoArchiveFromLatestReply().catch(() => {});
     handleAutoSyncOnMessage().catch(() => {});
@@ -320,32 +383,39 @@ function attachHostEvents() {
   });
 
   bind(evTypes.MESSAGE_SENT, () => {
+    if (!isPluginActive()) return;
     snapshotCurrentChatBinding();
     scheduleEnsureProtocolBound(200);
     handleAutoSyncOnMessage().catch(() => {});
   });
 
   bind(evTypes.CHARACTER_MESSAGE_RENDERED, () => {
+    if (!isPluginActive()) return;
     scheduleDecorateDom();
+  });
+
+  bind(evTypes.CHAT_CREATED, () => {
+    setTimeout(() => applyBindingEvaluation({ isNewChat: true }), 250);
   });
 
   bind(evTypes.CHAT_CHANGED, () => {
-    setTimeout(() => snapshotCurrentChatBinding(), 350);
-    scheduleEnsureProtocolBound(900);
-    scheduleDecorateDom();
+    setTimeout(() => applyBindingEvaluation({ isNewChat: false }), 350);
   });
 
   bind(evTypes.WORLDINFO_UPDATED, () => {
+    if (!isPluginActive()) return;
     snapshotCurrentChatBinding();
   });
 
   bind(evTypes.CHAT_DELETED, (chatId) => {
+    if (!isPluginActive()) return;
     handleChatDeletedPrompt(chatId).catch((err) => {
       addLog('error', '检测已删聊天世界书异常', err.message || String(err));
     });
   });
 
   bind(evTypes.GROUP_CHAT_DELETED, (chatId) => {
+    if (!isPluginActive()) return;
     handleChatDeletedPrompt(chatId).catch((err) => {
       addLog('error', '检测已删群聊世界书异常', err.message || String(err));
     });
@@ -368,18 +438,23 @@ function initExtension() {
     menuObserver.observe(document.body, { childList: true, subtree: true });
   }
   attachHostEvents();
-  attachChatDomObserver();
+  if (!stateChangeListener) {
+    stateChangeListener = () => syncPluginRuntimeState();
+    window.addEventListener('cv:plugin-state-changed', stateChangeListener);
+  }
+  updateWandMenuLabel();
   setTimeout(() => {
-    attachChatDomObserver();
-    snapshotCurrentChatBinding();
-  }, 600);
-  scheduleEnsureProtocolBound(1200);
-  scheduleDecorateDom(300);
+    applyBindingEvaluation({ isNewChat: false });
+  }, 550);
 }
 
 function teardownExtension() {
   isMounted = false;
   closeVaultModal();
+  if (stateChangeListener) {
+    window.removeEventListener('cv:plugin-state-changed', stateChangeListener);
+    stateChangeListener = null;
+  }
   if (protocolBindTimer) {
     clearTimeout(protocolBindTimer);
     protocolBindTimer = null;

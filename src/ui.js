@@ -8,16 +8,22 @@ import {
   deleteCustomTemplate,
   deletePortrait,
   deleteRecord,
+  evaluateBindingForCurrentChat,
   exportStandardWorldbookJson,
   exportVaultPayload,
+  fetchCharacterChatsList,
   findPendingDraftByName,
   findRecordByName,
+  getCurrentHostTarget,
   getPortrait,
   getPortraitStorageStats,
   getSTContext,
   getStore,
   getTemplateSpec,
+  hasAnyBindingRules,
+  isTargetBound,
   listAllTemplates,
+  listHostCharacters,
   listPendingDrafts,
   listRecords,
   putPortrait,
@@ -25,6 +31,9 @@ import {
   rollbackRecord,
   savePendingDraft,
   saveStore,
+  setPluginEnabled,
+  toggleCharacterBinding,
+  toggleChatBinding,
   upsertCustomTemplate,
   upsertRecord
 } from './storage.js';
@@ -1149,7 +1158,14 @@ export function openVaultModal(initialTab = 'library') {
 
   const header = el('div', 'cv-header');
   const titleWrap = el('div', 'cv-title');
-  titleWrap.append(el('span', '', '万界角色档案库'), el('span', 'cv-badge-ver', 'v1.5.0 独立版'));
+  const masterBadge = el('span', 'cv-badge-ver', '');
+  const updateHeaderState = () => {
+    const enabled = getStore().pluginEnabled !== false;
+    masterBadge.textContent = enabled ? 'v1.6.0 独立版' : 'v1.6.0 · 总开关已关';
+    masterBadge.style.background = enabled ? 'rgba(255, 255, 255, 0.2)' : 'rgba(244, 63, 94, 0.85)';
+  };
+  titleWrap.append(el('span', '', '万界角色档案库'), masterBadge);
+  updateHeaderState();
   const closeBtn = el('button', 'cv-btn cv-btn-sm', '关闭');
   closeBtn.type = 'button';
   header.append(titleWrap, closeBtn);
@@ -1157,9 +1173,21 @@ export function openVaultModal(initialTab = 'library') {
   const tabsBar = el('div', 'cv-tabs');
   const body = el('div', 'cv-body');
 
+  const notifyPluginStateChanged = () => {
+    updateHeaderState();
+    try {
+      window.dispatchEvent(new CustomEvent('cv:plugin-state-changed'));
+    } catch (_) {}
+  };
+
+  let charBindSearch = '';
+  let charBindOnlyBound = false;
+
   const tabDefs = [
     ['library', '主档案库'],
     ['build', '扫描与建档'],
+    ['templates', '建档模板'],
+    ['bindings', '绑定与开关'],
     ['io', '导入 / 导出'],
     ['settings', '接口与设置'],
     ['logs', '运行日志']
@@ -1168,8 +1196,11 @@ export function openVaultModal(initialTab = 'library') {
   const renderTabs = () => {
     tabsBar.textContent = '';
     const errCount = getLogs().filter((l) => l.level === 'error').length;
+    const isOff = getStore().pluginEnabled === false;
     for (const [key, label] of tabDefs) {
-      const displayLabel = key === 'logs' && errCount > 0 ? `${label} (${errCount}错)` : label;
+      let displayLabel = label;
+      if (key === 'logs' && errCount > 0) displayLabel = `${label} (${errCount}错)`;
+      else if (key === 'bindings' && isOff) displayLabel = `${label} (已关)`;
       const b = el('button', `cv-btn cv-btn-sm ${currentTab === key ? 'cv-btn-primary' : ''}`, displayLabel);
       b.type = 'button';
       b.addEventListener('click', () => {
@@ -2273,69 +2304,6 @@ export function openVaultModal(initialTab = 'library') {
     prefCard.append(pf1, pf2, pf3, pf4, tAutoProto.w, protoRow, tDelWbPrompt.w, tAutoPic.w, tAutoSync.w, tFab.w);
     body.appendChild(prefCard);
 
-    // --- Custom Templates Manager Card ---
-    const tplCard = el('div', 'cv-card');
-    const tplHead = el('div', 'cv-row');
-    tplHead.style.justifyContent = 'space-between';
-    tplHead.appendChild(el('div', '', '建档模板管理（可自由撰写提示词制作自定义模板，随备份 JSON 一并导出）'));
-    const addTplBtn = el('button', 'cv-btn cv-btn-primary cv-btn-sm', '+ 新建自定义模板');
-    addTplBtn.type = 'button';
-    addTplBtn.addEventListener('click', () => openTemplateEditorModal(null, () => renderBodyOnly()));
-    tplHead.appendChild(addTplBtn);
-    tplCard.appendChild(tplHead);
-
-    for (const t of allTemplates) {
-      const tRow = el('div', 'cv-row');
-      tRow.style.cssText = 'justify-content:space-between;padding-top:6px;border-top:1px dashed #e2e8f0;';
-      const tInfo = el('div', '');
-      tInfo.style.cssText = 'flex:1;min-width:140px;';
-      const tTitle = el('div', '', `${t.builtin ? '[内置] ' : '[自定义] '}${t.name}${store.defaultTemplate === t.id ? ' ★当前默认' : ''}`);
-      tTitle.style.cssText = 'font-size:12.5px;font-weight:700;color:#0f172a;';
-      const tDesc = el('div', 'cv-muted', (t.promptRules || '默认模板规范').slice(0, 72));
-      tInfo.append(tTitle, tDesc);
-
-      const tActs = el('div', 'cv-row');
-      if (store.defaultTemplate !== t.id) {
-        const useTBtn = el('button', 'cv-btn cv-btn-xs cv-btn-success', '设为默认');
-        useTBtn.type = 'button';
-        useTBtn.addEventListener('click', async () => {
-          const s = getStore();
-          s.defaultTemplate = t.id;
-          saveStore(s);
-          if (s.autoBindProtocolWorldbook && hasWorldbookWriteCapability()) {
-            await syncProtocolEntryToChatWorldbook(t.id).catch(() => {});
-          }
-          showToast(`已切换默认模板为「${t.name}」并同步自动建档协议`, 'success', { logAction: '切换默认模板' });
-          renderBodyOnly();
-        });
-        tActs.appendChild(useTBtn);
-      }
-
-      if (t.builtin) {
-        const copyTBtn = el('button', 'cv-btn cv-btn-xs cv-btn-info', '复制定制');
-        copyTBtn.type = 'button';
-        copyTBtn.addEventListener('click', () => openTemplateEditorModal({ ...t, id: '', builtin: false }, () => renderBodyOnly()));
-        tActs.appendChild(copyTBtn);
-      } else {
-        const editTBtn = el('button', 'cv-btn cv-btn-xs cv-btn-info', '编辑');
-        editTBtn.type = 'button';
-        editTBtn.addEventListener('click', () => openTemplateEditorModal(t, () => renderBodyOnly()));
-        const delTBtn = el('button', 'cv-btn cv-btn-xs cv-btn-danger', '删');
-        delTBtn.type = 'button';
-        delTBtn.addEventListener('click', () => {
-          if (!window.confirm(`确认删除自定义模板「${t.name}」吗？`)) return;
-          deleteCustomTemplate(t.id);
-          showToast(`已删除自定义模板「${t.name}」`, 'info', { logAction: '删除自定义模板' });
-          renderBodyOnly();
-        });
-        tActs.append(editTBtn, delTBtn);
-      }
-
-      tRow.append(tInfo, tActs);
-      tplCard.appendChild(tRow);
-    }
-    body.appendChild(tplCard);
-
     // --- Floating Ball Customization Card (Real-time Preview + Live Update) ---
     const fabCard = el('div', 'cv-card');
     fabCard.appendChild(el('div', '', '悬浮球美化与拖动吸附自定义（调节即实时生效，手机端按住球体可拖动贴边）'));
@@ -2618,16 +2586,447 @@ export function openVaultModal(initialTab = 'library') {
     body.appendChild(list);
   };
 
+  // --- DEDICATED TAB: CUSTOM TEMPLATES ---
+  const renderTemplatesTab = () => {
+    const store = getStore();
+    const allTemplates = listAllTemplates();
+
+    const topCard = el('div', 'cv-card');
+    const headRow = el('div', 'cv-row');
+    headRow.style.justifyContent = 'space-between';
+    const headTitle = el('div', '', `自定义建档模板管理（共 ${allTemplates.length} 套 · 随备份 JSON 一并导出）`);
+    headTitle.style.cssText = 'font-size:13px;font-weight:700;color:#0f172a;';
+    const addTplBtn = el('button', 'cv-btn cv-btn-primary cv-btn-sm', '+ 新建自定义模板');
+    addTplBtn.type = 'button';
+    addTplBtn.addEventListener('click', () => openTemplateEditorModal(null, () => renderBodyOnly()));
+    headRow.append(headTitle, addTplBtn);
+    topCard.append(
+      headRow,
+      el('div', 'cv-muted', '可自由撰写总提示词与各字段引导语；设为默认后，手动建档、扫描批量建档、自动建档协议世界书与世界书分段标题均同步生效。')
+    );
+    body.appendChild(topCard);
+
+    for (const t of allTemplates) {
+      const card = el('div', 'cv-card');
+      const isDef = store.defaultTemplate === t.id;
+      if (isDef) card.style.borderColor = '#4f46e5';
+
+      const r1 = el('div', 'cv-row');
+      r1.style.justifyContent = 'space-between';
+      const titleBox = el('div', 'cv-row');
+      titleBox.append(
+        el('span', 'cv-pill', t.builtin ? '内置' : '自定义'),
+        el('strong', '', t.name)
+      );
+      if (isDef) titleBox.appendChild(el('span', 'cv-pill cv-pill-sync', '★ 当前默认'));
+
+      const acts = el('div', 'cv-row');
+      if (!isDef) {
+        const useBtn = el('button', 'cv-btn cv-btn-sm cv-btn-success', '设为默认');
+        useBtn.type = 'button';
+        useBtn.addEventListener('click', async () => {
+          const s = getStore();
+          s.defaultTemplate = t.id;
+          saveStore(s);
+          if (s.pluginEnabled !== false && s.autoBindProtocolWorldbook && hasWorldbookWriteCapability()) {
+            await syncProtocolEntryToChatWorldbook(t.id).catch(() => {});
+          }
+          showToast(`已切换默认模板为「${t.name}」并同步自动建档协议`, 'success', { logAction: '切换默认模板' });
+          renderBodyOnly();
+        });
+        acts.appendChild(useBtn);
+      }
+
+      if (t.builtin) {
+        const copyBtn = el('button', 'cv-btn cv-btn-sm cv-btn-info', '复制并自定义');
+        copyBtn.type = 'button';
+        copyBtn.addEventListener('click', () => openTemplateEditorModal({ ...t, id: '', builtin: false }, () => renderBodyOnly()));
+        acts.appendChild(copyBtn);
+      } else {
+        const editBtn = el('button', 'cv-btn cv-btn-sm cv-btn-info', '编辑提示词');
+        editBtn.type = 'button';
+        editBtn.addEventListener('click', () => openTemplateEditorModal(t, () => renderBodyOnly()));
+        const delBtn = el('button', 'cv-btn cv-btn-sm cv-btn-danger', '删除');
+        delBtn.type = 'button';
+        delBtn.addEventListener('click', () => {
+          if (!window.confirm(`确认删除自定义模板「${t.name}」吗？`)) return;
+          deleteCustomTemplate(t.id);
+          showToast(`已删除自定义模板「${t.name}」`, 'info', { logAction: '删除自定义模板' });
+          renderBodyOnly();
+        });
+        acts.append(editBtn, delBtn);
+      }
+      r1.append(titleBox, acts);
+
+      const ruleBox = el('div', 'cv-muted', `总提示词：${t.promptRules || '（使用通用默认规范）'}`);
+      const fieldsBox = el('div', 'cv-muted', `语料②「${t.q2Label}」 · 语料③「${t.q3Label}」 · 末段分组「${t.wbExtraSection} / ${t.wbExtraKey}」`);
+      card.append(r1, ruleBox, fieldsBox);
+      body.appendChild(card);
+    }
+  };
+
+  // --- HELPER MODAL: Pick Specific Chats under a Character Card ---
+  const openCharacterChatsBindModal = async (ch) => {
+    closeSubModal();
+    const overlay = el('div', 'cv-sub-overlay');
+    overlay.id = SUB_OVERLAY_ID;
+    const modal = el('div', 'cv-sub-modal');
+    modal.style.maxWidth = '480px';
+
+    const head = el('div', 'cv-row');
+    head.style.justifyContent = 'space-between';
+    const titleEl = el('div', '', `指定聊天绑定 · ${ch.name}`);
+    titleEl.style.cssText = 'font-size:14px;font-weight:700;color:#0369a1;';
+    const closeBtn2 = el('button', 'cv-btn cv-btn-sm', '关闭');
+    closeBtn2.type = 'button';
+    closeBtn2.addEventListener('click', () => closeSubModal());
+    head.append(titleEl, closeBtn2);
+    modal.appendChild(head);
+
+    const statusLine = el('div', 'cv-muted', '正在拉取该角色卡的聊天记录列表...');
+    const listWrap = el('div', 'cv-compact-list');
+    modal.append(statusLine, listWrap);
+
+    overlay.addEventListener('click', (ev) => {
+      if (ev.target === overlay) closeSubModal();
+    });
+    overlay.appendChild(modal);
+    document.body.appendChild(overlay);
+
+    const renderChatList = (items) => {
+      listWrap.textContent = '';
+      const store = getStore();
+      const curTarget = getCurrentHostTarget();
+      if (!items.length) {
+        statusLine.textContent = '未拉取到该角色卡的历史聊天记录（可能尚未开始聊天，或可进入该聊天后在上方直接点「绑定当前聊天」）。';
+        return;
+      }
+      statusLine.textContent = `共找到 ${items.length} 个聊天记录，可按需单独绑定或解绑：`;
+      for (const it of items) {
+        const isBound = Boolean(store.boundChats?.[it.chatId]);
+        const isCur = curTarget.chatId && curTarget.chatId === it.chatId;
+        const row = el('div', 'cv-compact-row');
+        const info = el('div', 'cv-compact-info');
+        info.style.flexDirection = 'column';
+        info.style.alignItems = 'flex-start';
+        const nm = el('div', '', `${it.chatId}${isCur ? '（当前聊天）' : ''}`);
+        nm.style.cssText = 'font-size:12px;font-weight:700;color:#0f172a;word-break:break-all;';
+        info.appendChild(nm);
+        if (it.lastMes) info.appendChild(el('div', 'cv-muted', it.lastMes));
+
+        const bBtn = el('button', `cv-btn cv-btn-xs ${isBound ? 'cv-btn-warn' : 'cv-btn-success'}`, isBound ? '已绑定(解绑)' : '绑定此聊天');
+        bBtn.type = 'button';
+        bBtn.addEventListener('click', () => {
+          const nowBound = toggleChatBinding(it.chatId, ch.avatar, ch.name);
+          if (isCur) {
+            evaluateBindingForCurrentChat({ isNewChat: false });
+            notifyPluginStateChanged();
+          }
+          showToast(nowBound ? `已绑定指定聊天「${it.chatId}」` : `已解绑聊天「${it.chatId}」`, 'info', { logAction: '切换特定聊天绑定' });
+          renderChatList(items);
+          renderAll();
+        });
+        row.append(info, bBtn);
+        listWrap.appendChild(row);
+      }
+    };
+
+    try {
+      const fetched = await fetchCharacterChatsList(ch.avatar);
+      // Merge current chat if it belongs to this character and wasn't returned yet
+      const cur = getCurrentHostTarget();
+      if (cur.charAvatar === ch.avatar && cur.chatId && !fetched.some((x) => x.chatId === cur.chatId)) {
+        fetched.unshift({ chatId: cur.chatId, lastMes: '当前正在进行的聊天' });
+      }
+      // Also include any already-bound chats for this character
+      const store = getStore();
+      for (const bc of Object.values(store.boundChats || {})) {
+        if (bc?.charAvatar === ch.avatar && !fetched.some((x) => x.chatId === bc.chatId)) {
+          fetched.push({ chatId: bc.chatId, lastMes: '已记录绑定聊天' });
+        }
+      }
+      renderChatList(fetched);
+    } catch (err) {
+      const cur = getCurrentHostTarget();
+      const fallback = [];
+      if (cur.charAvatar === ch.avatar && cur.chatId) fallback.push({ chatId: cur.chatId, lastMes: '当前正在进行的聊天' });
+      const store = getStore();
+      for (const bc of Object.values(store.boundChats || {})) {
+        if (bc?.charAvatar === ch.avatar && !fallback.some((x) => x.chatId === bc.chatId)) {
+          fallback.push({ chatId: bc.chatId, lastMes: '已记录绑定聊天' });
+        }
+      }
+      statusLine.textContent = `接口拉取历史聊天失败（${err.message || err}），已显示当前/已记录聊天：`;
+      renderChatList(fallback);
+    }
+  };
+
+  // --- DEDICATED TAB: BINDINGS & MASTER SWITCH ---
+  const renderBindingsTab = () => {
+    const store = getStore();
+    const isEnabled = store.pluginEnabled !== false;
+    const target = getCurrentHostTarget();
+    const boundInfo = isTargetBound(target);
+    const hasRules = hasAnyBindingRules();
+
+    // 1. Master Switch Card
+    const swCard = el('div', 'cv-card');
+    swCard.style.cssText = isEnabled
+      ? 'background:#ecfdf5;border-color:#10b981;'
+      : 'background:#fff1f2;border-color:#f43f5e;';
+    const swHead = el('div', 'cv-row');
+    swHead.style.justifyContent = 'space-between';
+    const swTitle = el(
+      'div',
+      '',
+      isEnabled ? '✅ 插件总开关：已开启（正常运行中）' : '⛔ 插件总开关：已关闭（完全休眠，等同未启用）'
+    );
+    swTitle.style.cssText = `font-size:13.5px;font-weight:700;color:${isEnabled ? '#047857' : '#be123c'};`;
+    const swBtn = el(
+      'button',
+      `cv-btn cv-btn-sm ${isEnabled ? 'cv-btn-danger' : 'cv-btn-success'}`,
+      isEnabled ? '关闭插件总开关' : '立即开启插件总开关'
+    );
+    swBtn.type = 'button';
+    swBtn.addEventListener('click', () => {
+      const next = setPluginEnabled(!isEnabled);
+      notifyPluginStateChanged();
+      addLog('info', next ? '手动开启插件总开关' : '手动关闭插件总开关', next ? '插件已恢复运行' : '已隐藏悬浮球并停用所有自动侦测与绑定');
+      showToast(next ? '插件总开关已开启' : '插件总开关已关闭（完全休眠，可随时从魔杖菜单重新开启）', next ? 'success' : 'info');
+      renderAll();
+    });
+    swHead.append(swTitle, swBtn);
+
+    const autoSwWrap = el('label', 'cv-row');
+    autoSwWrap.style.fontSize = '12px';
+    const autoSwChk = document.createElement('input');
+    autoSwChk.type = 'checkbox';
+    autoSwChk.checked = store.autoSwitchByBinding !== false;
+    autoSwChk.addEventListener('change', () => {
+      const s = getStore();
+      s.autoSwitchByBinding = autoSwChk.checked;
+      saveStore(s);
+      evaluateBindingForCurrentChat({ isNewChat: false });
+      notifyPluginStateChanged();
+      renderAll();
+    });
+    autoSwWrap.append(
+      autoSwChk,
+      el('span', '', '按绑定名单自动启停总开关（已绑定整卡每次新聊自动开启；切到未绑定角色卡/聊天自动关闭休眠）')
+    );
+
+    const swNote = el(
+      'div',
+      'cv-muted',
+      hasRules
+        ? '当前已配置绑定名单：进入已绑定角色卡（含该卡以后每次新建聊天）或已绑定特定聊天时，总开关将自动开启；切往未绑定角色卡时自动关闭休眠。'
+        : '当前尚未绑定任何角色卡或聊天，总开关完全由你手动控制。一旦在下方绑定任意角色卡或聊天，即可自动按绑定名单启停。'
+    );
+    swCard.append(swHead, autoSwWrap, swNote);
+    body.appendChild(swCard);
+
+    // 2. Current Active Character / Chat Quick Bind Card
+    const curCard = el('div', 'cv-card');
+    curCard.appendChild(el('div', '', '当前正在进行的会话快捷绑定'));
+    if (!target.charAvatar && !target.chatId) {
+      curCard.appendChild(el('div', 'cv-muted', '当前未进入任何角色卡聊天。进入某个角色卡后可在此一键绑定整卡或仅绑定当前聊天。'));
+    } else {
+      const statusText =
+        boundInfo.by === 'character'
+          ? '状态：整张角色卡已绑定（此卡所有聊天与未来新聊均自动开启总开关）'
+          : boundInfo.by === 'chat'
+            ? '状态：仅当前这一个聊天已单独绑定'
+            : '状态：当前角色卡与聊天均未绑定';
+      curCard.append(
+        el('div', 'cv-muted', `当前角色卡：${target.charName || target.charAvatar} ｜ 当前聊天：${target.chatId || '无'}`),
+        el('div', 'cv-muted', statusText)
+      );
+      const qRow = el('div', 'cv-row');
+      if (target.charAvatar) {
+        const isCharBound = Boolean(store.boundCharacters?.[target.charAvatar]);
+        const bCharBtn = el(
+          'button',
+          `cv-btn cv-btn-sm ${isCharBound ? 'cv-btn-warn' : 'cv-btn-primary'}`,
+          isCharBound ? '解绑当前整张角色卡' : '绑定当前整张角色卡（新聊自动开启）'
+        );
+        bCharBtn.type = 'button';
+        bCharBtn.addEventListener('click', () => {
+          const nowOn = toggleCharacterBinding(target.charAvatar, target.charName);
+          evaluateBindingForCurrentChat({ isNewChat: false });
+          notifyPluginStateChanged();
+          showToast(nowOn ? `已绑定整卡「${target.charName}」并开启总开关` : `已解绑整卡「${target.charName}」`, 'success', {
+            logAction: '切换当前整卡绑定'
+          });
+          renderAll();
+        });
+        qRow.appendChild(bCharBtn);
+      }
+      if (target.chatId) {
+        const isChatB = Boolean(store.boundChats?.[target.chatId]);
+        const bChatBtn = el(
+          'button',
+          `cv-btn cv-btn-sm ${isChatB ? 'cv-btn-warn' : 'cv-btn-info'}`,
+          isChatB ? '解绑当前这一聊天' : '仅绑定当前这一个聊天'
+        );
+        bChatBtn.type = 'button';
+        bChatBtn.addEventListener('click', () => {
+          const nowOn = toggleChatBinding(target.chatId, target.charAvatar, target.charName);
+          evaluateBindingForCurrentChat({ isNewChat: false });
+          notifyPluginStateChanged();
+          showToast(nowOn ? `已单独绑定当前聊天「${target.chatId}」` : `已解绑当前聊天「${target.chatId}」`, 'info', {
+            logAction: '切换当前聊天绑定'
+          });
+          renderAll();
+        });
+        qRow.appendChild(bChatBtn);
+      }
+      curCard.appendChild(qRow);
+    }
+    body.appendChild(curCard);
+
+    // 3. All Installed SillyTavern Character Cards List
+    const listCard = el('div', 'cv-card');
+    const hostChars = listHostCharacters();
+    // Ensure any already-bound avatar not currently in ctx.characters still appears
+    const charMap = new Map(hostChars.map((c) => [c.avatar, c]));
+    for (const [av, info] of Object.entries(store.boundCharacters || {})) {
+      if (!charMap.has(av)) charMap.set(av, { avatar: av, name: info?.name || av });
+    }
+    const allChars = Array.from(charMap.values()).sort((a, b) => {
+      if (a.avatar === target.charAvatar) return -1;
+      if (b.avatar === target.charAvatar) return 1;
+      const ab = store.boundCharacters?.[a.avatar] ? 1 : 0;
+      const bb = store.boundCharacters?.[b.avatar] ? 1 : 0;
+      if (ab !== bb) return bb - ab;
+      return a.name.localeCompare(b.name, 'zh-CN');
+    });
+
+    const boundChatCountByAv = new Map();
+    for (const bc of Object.values(store.boundChats || {})) {
+      if (!bc?.charAvatar) continue;
+      boundChatCountByAv.set(bc.charAvatar, (boundChatCountByAv.get(bc.charAvatar) || 0) + 1);
+    }
+
+    const headBar = el('div', 'cv-row');
+    const cSearch = el('input', 'cv-input');
+    cSearch.type = 'search';
+    cSearch.style.flex = '1';
+    cSearch.placeholder = `搜索酒馆角色卡（共 ${allChars.length} 张）...`;
+    cSearch.value = charBindSearch;
+    cSearch.addEventListener('input', () => {
+      charBindSearch = cSearch.value.trim();
+      renderBodyOnly();
+    });
+    const onlyBWrap = el('label', 'cv-row');
+    onlyBWrap.style.fontSize = '12px';
+    const onlyBChk = document.createElement('input');
+    onlyBChk.type = 'checkbox';
+    onlyBChk.checked = charBindOnlyBound;
+    onlyBChk.addEventListener('change', () => {
+      charBindOnlyBound = onlyBChk.checked;
+      renderBodyOnly();
+    });
+    onlyBWrap.append(onlyBChk, el('span', '', '仅看已绑定'));
+    headBar.append(cSearch, onlyBWrap);
+    listCard.append(el('div', '', '系统全部角色卡绑定管理（可设为「绑定整卡」或点「指定聊天」只绑某几个聊天）'), headBar);
+
+    const shownChars = allChars.filter((c) => {
+      const isWhole = Boolean(store.boundCharacters?.[c.avatar]);
+      const chatCnt = boundChatCountByAv.get(c.avatar) || 0;
+      if (charBindOnlyBound && !isWhole && chatCnt === 0) return false;
+      if (charBindSearch && !`${c.name} ${c.avatar}`.toLowerCase().includes(charBindSearch.toLowerCase())) return false;
+      return true;
+    });
+
+    if (!shownChars.length) {
+      listCard.appendChild(el('div', 'cv-muted', allChars.length ? '当前筛选条件下没有匹配的角色卡。' : '未读取到酒馆角色卡列表。'));
+    } else {
+      const cList = el('div', 'cv-compact-list');
+      for (const ch of shownChars) {
+        const isWhole = Boolean(store.boundCharacters?.[ch.avatar]);
+        const chatCnt = boundChatCountByAv.get(ch.avatar) || 0;
+        const isCur = ch.avatar === target.charAvatar;
+
+        const row = el('div', 'cv-compact-row');
+        const info = el('div', 'cv-compact-info');
+        info.appendChild(el('span', 'cv-compact-name', ch.name));
+        if (isCur) info.appendChild(el('span', 'cv-pill', '当前'));
+        if (isWhole) info.appendChild(el('span', 'cv-pill cv-pill-sync', '整卡已绑'));
+        else if (chatCnt > 0) info.appendChild(el('span', 'cv-pill', `已绑${chatCnt}聊`));
+
+        const acts = el('div', 'cv-compact-acts');
+        const wholeBtn = el(
+          'button',
+          `cv-btn cv-btn-xs ${isWhole ? 'cv-btn-warn' : 'cv-btn-primary'}`,
+          isWhole ? '解绑整卡' : '绑定整卡'
+        );
+        wholeBtn.type = 'button';
+        wholeBtn.addEventListener('click', () => {
+          const nowOn = toggleCharacterBinding(ch.avatar, ch.name);
+          if (isCur) {
+            evaluateBindingForCurrentChat({ isNewChat: false });
+            notifyPluginStateChanged();
+          }
+          showToast(nowOn ? `已绑定整卡「${ch.name}」` : `已解绑整卡「${ch.name}」`, 'info', { logAction: '切换整卡绑定' });
+          renderAll();
+        });
+
+        const chatsBtn = el('button', 'cv-btn cv-btn-xs cv-btn-info', chatCnt > 0 ? `指定聊天(${chatCnt})` : '指定聊天');
+        chatsBtn.type = 'button';
+        chatsBtn.addEventListener('click', () => openCharacterChatsBindModal(ch));
+
+        acts.append(wholeBtn, chatsBtn);
+        row.append(info, acts);
+        cList.appendChild(row);
+      }
+      listCard.appendChild(cList);
+    }
+    body.appendChild(listCard);
+
+    // 4. Individually Bound Chats Overview
+    const boundChatsArr = Object.values(store.boundChats || {});
+    if (boundChatsArr.length > 0) {
+      const bcCard = el('div', 'cv-card');
+      bcCard.appendChild(el('div', '', `已单独绑定的指定聊天 (${boundChatsArr.length})`));
+      const bcList = el('div', 'cv-compact-list');
+      for (const bc of boundChatsArr) {
+        const row = el('div', 'cv-compact-row');
+        const info = el('div', 'cv-compact-info');
+        info.append(
+          el('span', 'cv-compact-name', bc.chatId),
+          ...(bc.charName ? [el('span', 'cv-pill', bc.charName)] : [])
+        );
+        const rmBtn = el('button', 'cv-btn cv-btn-xs cv-btn-danger', '解绑');
+        rmBtn.type = 'button';
+        rmBtn.addEventListener('click', () => {
+          toggleChatBinding(bc.chatId, bc.charAvatar, bc.charName);
+          if (bc.chatId === target.chatId) {
+            evaluateBindingForCurrentChat({ isNewChat: false });
+            notifyPluginStateChanged();
+          }
+          renderAll();
+        });
+        row.append(info, rmBtn);
+        bcList.appendChild(row);
+      }
+      bcCard.appendChild(bcList);
+      body.appendChild(bcCard);
+    }
+  };
+
   const renderBodyOnly = () => {
     body.textContent = '';
     if (currentTab === 'library') renderLibraryTab();
     else if (currentTab === 'build') renderBuildTab();
+    else if (currentTab === 'templates') renderTemplatesTab();
+    else if (currentTab === 'bindings') renderBindingsTab();
     else if (currentTab === 'io') renderIoTab();
     else if (currentTab === 'settings') renderSettingsTab();
     else renderLogsTab();
   };
 
   const renderAll = async () => {
+    updateHeaderState();
     renderTabs();
     syncedNames = await getSyncedNameSet();
     renderBodyOnly();

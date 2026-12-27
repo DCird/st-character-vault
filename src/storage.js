@@ -43,6 +43,8 @@ export const BUILTIN_TEMPLATES = {
 };
 
 export const DEFAULT_SETTINGS = {
+  pluginEnabled: true, // Master switch: false = completely inactive / dormant
+  autoSwitchByBinding: true, // Auto-enable on bound card/chat (and new chats of bound card), auto-disable on unbound
   archiveMode: 'review', // 'auto' | 'review'
   defaultTemplate: 'nsfw_harem', // builtin or custom template id
   libraryViewMode: 'card', // 'card' | 'compact'
@@ -78,6 +80,8 @@ export const DEFAULT_SETTINGS = {
     maxTokens: 2000
   },
   customTemplates: {}, // tplId -> CustomTemplateSpec
+  boundCharacters: {}, // avatarKey -> { avatar, name, boundAt }
+  boundChats: {}, // normalizedChatId -> { chatId, charAvatar, charName, boundAt }
   records: {}, // id -> CharacterRecord
   pendingDrafts: [], // [{ mode, draft, chatId, floor, savedAt }]
   chatWorldbookBindings: {} // normalizedChatId -> { wbName, charName, updatedAt }
@@ -248,6 +252,164 @@ export function clearAllPendingDrafts() {
   if (!Array.isArray(store.pendingDrafts) || !store.pendingDrafts.length) return;
   store.pendingDrafts = [];
   saveStore(store);
+}
+
+// ========================
+// Master Switch & Character / Chat Binding Engine
+// ========================
+export function getCurrentHostTarget() {
+  const ctx = getSTContext();
+  const isGroup = Boolean(ctx?.groupId && ctx?.characterId === undefined);
+  const ch = !isGroup && ctx?.characterId !== undefined ? ctx?.characters?.[ctx.characterId] : null;
+  const charAvatar = isGroup
+    ? `group:${ctx.groupId}`
+    : String(ch?.avatar || '').trim();
+  const charName = isGroup
+    ? String(ctx?.groups?.find?.((g) => g.id === ctx.groupId)?.name || '群聊').trim()
+    : String(ch?.name || ctx?.name2 || '').trim();
+  const chatId = normalizeChatKey(ctx?.chatId || '');
+  return { charAvatar, charName, chatId, isGroup };
+}
+
+export function listHostCharacters() {
+  const ctx = getSTContext();
+  const chars = Array.isArray(ctx?.characters) ? ctx.characters : [];
+  return chars
+    .filter((c) => c && c.avatar)
+    .map((c) => ({
+      avatar: String(c.avatar).trim(),
+      name: String(c.name || c.avatar).trim()
+    }));
+}
+
+export function hasAnyBindingRules() {
+  const store = getStore();
+  const cCount = Object.keys(store.boundCharacters || {}).length;
+  const chCount = Object.keys(store.boundChats || {}).length;
+  return cCount > 0 || chCount > 0;
+}
+
+export function isTargetBound({ charAvatar = '', chatId = '' } = {}) {
+  const store = getStore();
+  const av = String(charAvatar || '').trim();
+  const cid = normalizeChatKey(chatId);
+  if (av && store.boundCharacters?.[av]) {
+    return { matched: true, by: 'character', entry: store.boundCharacters[av] };
+  }
+  if (cid && store.boundChats?.[cid]) {
+    return { matched: true, by: 'chat', entry: store.boundChats[cid] };
+  }
+  return { matched: false, by: 'none', entry: null };
+}
+
+export function setPluginEnabled(enabled) {
+  const store = getStore();
+  store.pluginEnabled = Boolean(enabled);
+  saveStore(store);
+  return store.pluginEnabled;
+}
+
+export function toggleCharacterBinding(avatar, name = '') {
+  const av = String(avatar || '').trim();
+  if (!av) return false;
+  const store = getStore();
+  if (!store.boundCharacters || typeof store.boundCharacters !== 'object') store.boundCharacters = {};
+  if (store.boundCharacters[av]) {
+    delete store.boundCharacters[av];
+    saveStore(store);
+    return false;
+  }
+  store.boundCharacters[av] = { avatar: av, name: String(name || av).trim(), boundAt: Date.now() };
+  saveStore(store);
+  return true;
+}
+
+export function toggleChatBinding(chatId, charAvatar = '', charName = '') {
+  const cid = normalizeChatKey(chatId);
+  if (!cid) return false;
+  const store = getStore();
+  if (!store.boundChats || typeof store.boundChats !== 'object') store.boundChats = {};
+  if (store.boundChats[cid]) {
+    delete store.boundChats[cid];
+    saveStore(store);
+    return false;
+  }
+  store.boundChats[cid] = {
+    chatId: cid,
+    charAvatar: String(charAvatar || '').trim(),
+    charName: String(charName || '').trim(),
+    boundAt: Date.now()
+  };
+  saveStore(store);
+  return true;
+}
+
+export function evaluateBindingForCurrentChat({ isNewChat = false } = {}) {
+  const store = getStore();
+  const target = getCurrentHostTarget();
+  if (!target.charAvatar && !target.chatId) {
+    return { changed: false, enabled: store.pluginEnabled !== false, reason: 'no_target' };
+  }
+  if (!hasAnyBindingRules()) {
+    return { changed: false, enabled: store.pluginEnabled !== false, reason: 'no_rules' };
+  }
+
+  const avBound = Boolean(target.charAvatar && store.boundCharacters?.[target.charAvatar]);
+  const chatBound = Boolean(!isNewChat && target.chatId && store.boundChats?.[target.chatId]);
+  const shouldEnable = avBound || chatBound;
+
+  if (shouldEnable) {
+    const changed = store.pluginEnabled !== true;
+    store.pluginEnabled = true;
+    saveStore(store);
+    return {
+      changed,
+      enabled: true,
+      reason: avBound ? (isNewChat ? 'bound_character_new_chat' : 'bound_character') : 'bound_chat',
+      target
+    };
+  }
+
+  if (store.autoSwitchByBinding !== false) {
+    const changed = store.pluginEnabled !== false;
+    store.pluginEnabled = false;
+    saveStore(store);
+    return { changed, enabled: false, reason: 'unbound_auto_sleep', target };
+  }
+
+  return { changed: false, enabled: store.pluginEnabled !== false, reason: 'manual_keep', target };
+}
+
+export async function fetchCharacterChatsList(avatarUrl) {
+  const av = String(avatarUrl || '').trim();
+  if (!av || av.startsWith('group:')) return [];
+  const ctx = getSTContext();
+  const headers = {
+    ...(typeof ctx?.getRequestHeaders === 'function' ? ctx.getRequestHeaders() : {}),
+    'Content-Type': 'application/json'
+  };
+  const res = await fetch('/api/characters/chats', {
+    method: 'POST',
+    headers,
+    body: JSON.stringify({ avatar_url: av, simple: true })
+  });
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  const data = await res.json();
+  const rows = Array.isArray(data) ? data : (data && typeof data === 'object' ? Object.values(data) : []);
+  const seen = new Set();
+  const out = [];
+  for (const r of rows) {
+    const raw = typeof r === 'string' ? r : (r?.file_name || r?.file_id || r?.name || '');
+    const cid = normalizeChatKey(raw);
+    if (!cid || seen.has(cid)) continue;
+    seen.add(cid);
+    out.push({
+      chatId: cid,
+      lastMes: typeof r === 'object' ? String(r?.last_mes || r?.mes || '').slice(0, 48) : '',
+      itemsCount: typeof r === 'object' ? (r?.chat_items ?? null) : null
+    });
+  }
+  return out;
 }
 
 export function listRecords() {
