@@ -320,6 +320,12 @@ export function toggleCharacterBinding(avatar, name = '') {
     return false;
   }
   store.boundCharacters[av] = { avatar: av, name: String(name || av).trim(), boundAt: Date.now() };
+  // Mutually exclusive: whole-card binding supersedes & clears any per-chat bindings under this card
+  if (store.boundChats && typeof store.boundChats === 'object') {
+    for (const [cid, info] of Object.entries(store.boundChats)) {
+      if (info?.charAvatar === av) delete store.boundChats[cid];
+    }
+  }
   saveStore(store);
   return true;
 }
@@ -334,9 +340,14 @@ export function toggleChatBinding(chatId, charAvatar = '', charName = '') {
     saveStore(store);
     return false;
   }
+  const av = String(charAvatar || '').trim();
+  // Mutually exclusive: binding a specific chat cleanly switches the card out of whole-card binding mode
+  if (av && store.boundCharacters?.[av]) {
+    delete store.boundCharacters[av];
+  }
   store.boundChats[cid] = {
     chatId: cid,
-    charAvatar: String(charAvatar || '').trim(),
+    charAvatar: av,
     charName: String(charName || '').trim(),
     boundAt: Date.now()
   };

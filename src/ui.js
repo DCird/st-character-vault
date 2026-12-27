@@ -1161,7 +1161,7 @@ export function openVaultModal(initialTab = 'library') {
   const masterBadge = el('span', 'cv-badge-ver', '');
   const updateHeaderState = () => {
     const enabled = getStore().pluginEnabled !== false;
-    masterBadge.textContent = enabled ? 'v1.6.0 独立版' : 'v1.6.0 · 总开关已关';
+    masterBadge.textContent = enabled ? 'v1.6.1 独立版' : 'v1.6.1 · 总开关已关';
     masterBadge.style.background = enabled ? 'rgba(255, 255, 255, 0.2)' : 'rgba(244, 63, 94, 0.85)';
   };
   titleWrap.append(el('span', '', '万界角色档案库'), masterBadge);
@@ -2697,11 +2697,14 @@ export function openVaultModal(initialTab = 'library') {
       listWrap.textContent = '';
       const store = getStore();
       const curTarget = getCurrentHostTarget();
+      const wholeBound = Boolean(store.boundCharacters?.[ch.avatar]);
       if (!items.length) {
         statusLine.textContent = '未拉取到该角色卡的历史聊天记录（可能尚未开始聊天，或可进入该聊天后在上方直接点「绑定当前聊天」）。';
         return;
       }
-      statusLine.textContent = `共找到 ${items.length} 个聊天记录，可按需单独绑定或解绑：`;
+      statusLine.textContent = wholeBound
+        ? `当前该角色卡处于「整卡已绑定」（覆盖全部 ${items.length} 个聊天）；点击下方任意「绑定此聊天」将自动切换为仅绑定所选聊天：`
+        : `共找到 ${items.length} 个聊天记录，可按需单独绑定或解绑：`;
       for (const it of items) {
         const isBound = Boolean(store.boundChats?.[it.chatId]);
         const isCur = curTarget.chatId && curTarget.chatId === it.chatId;
@@ -2862,20 +2865,25 @@ export function openVaultModal(initialTab = 'library') {
         qRow.appendChild(bCharBtn);
       }
       if (target.chatId) {
+        const isCharBound = Boolean(target.charAvatar && store.boundCharacters?.[target.charAvatar]);
         const isChatB = Boolean(store.boundChats?.[target.chatId]);
         const bChatBtn = el(
           'button',
           `cv-btn cv-btn-sm ${isChatB ? 'cv-btn-warn' : 'cv-btn-info'}`,
-          isChatB ? '解绑当前这一聊天' : '仅绑定当前这一个聊天'
+          isChatB ? '解绑当前这一聊天' : isCharBound ? '改为仅绑定当前这一聊天' : '仅绑定当前这一个聊天'
         );
         bChatBtn.type = 'button';
         bChatBtn.addEventListener('click', () => {
           const nowOn = toggleChatBinding(target.chatId, target.charAvatar, target.charName);
           evaluateBindingForCurrentChat({ isNewChat: false });
           notifyPluginStateChanged();
-          showToast(nowOn ? `已单独绑定当前聊天「${target.chatId}」` : `已解绑当前聊天「${target.chatId}」`, 'info', {
-            logAction: '切换当前聊天绑定'
-          });
+          showToast(
+            nowOn
+              ? (isCharBound ? `已从整卡绑定切换为仅绑定当前聊天「${target.chatId}」` : `已单独绑定当前聊天「${target.chatId}」`)
+              : `已解绑当前聊天「${target.chatId}」`,
+            'info',
+            { logAction: '切换当前聊天绑定' }
+          );
           renderAll();
         });
         qRow.appendChild(bChatBtn);
@@ -2971,7 +2979,11 @@ export function openVaultModal(initialTab = 'library') {
           renderAll();
         });
 
-        const chatsBtn = el('button', 'cv-btn cv-btn-xs cv-btn-info', chatCnt > 0 ? `指定聊天(${chatCnt})` : '指定聊天');
+        const chatsBtn = el(
+          'button',
+          'cv-btn cv-btn-xs cv-btn-info',
+          isWhole ? '改选指定聊天' : chatCnt > 0 ? `指定聊天(${chatCnt})` : '指定聊天'
+        );
         chatsBtn.type = 'button';
         chatsBtn.addEventListener('click', () => openCharacterChatsBindModal(ch));
 
