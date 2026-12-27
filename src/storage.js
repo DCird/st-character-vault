@@ -7,6 +7,7 @@ export const BUILTIN_TEMPLATES = {
   nsfw_harem: {
     id: 'nsfw_harem',
     name: '色情后宫 / 唤灵专用模板',
+    category: '后宫 / 唤灵',
     builtin: true,
     promptRules:
       '聚焦角色原作气质、色气魅力、强烈反差感与身体细节；充分提炼发瞳体型、衣着配饰、原生性格底色、第一人称自称、招牌口癖、高辨识度三段语料以及敏感带与色欲化专属能力。',
@@ -25,6 +26,7 @@ export const BUILTIN_TEMPLATES = {
   general_rp: {
     id: 'general_rp',
     name: '通用防 OOC 角色模板',
+    category: '通用 / 正剧',
     builtin: true,
     promptRules:
       '适用于所有正剧、冒险、奇幻、科幻与日常角色卡；聚焦原作还原度、稳定语风、核心动机、人际立场与标志能力，杜绝脸谱化与 OOC。',
@@ -48,6 +50,7 @@ export const DEFAULT_SETTINGS = {
   archiveMode: 'review', // 'auto' | 'review'
   defaultTemplate: 'nsfw_harem', // builtin or custom template id
   libraryViewMode: 'card', // 'card' | 'compact'
+  templateViewMode: 'card', // 'card' | 'compact'
   autoSyncOnMention: true,
   autoBindProtocolWorldbook: true,
   promptDeleteChatWorldbookOnChatDelete: true,
@@ -81,7 +84,9 @@ export const DEFAULT_SETTINGS = {
   },
   activeApiPresetId: '', // currently active API preset id
   apiPresets: {}, // presetId -> ApiPresetSpec
+  templateCategories: [], // string[] user-defined template categories
   customTemplates: {}, // tplId -> CustomTemplateSpec
+  libraryFolders: {}, // folderId -> { id, name, createdAt, updatedAt }
   boundCharacters: {}, // avatarKey -> { avatar, name, boundAt }
   boundChats: {}, // normalizedChatId -> { chatId, charAvatar, charName, boundAt }
   records: {}, // id -> CharacterRecord
@@ -546,6 +551,7 @@ export function upsertCustomTemplate(input) {
   const tpl = {
     id,
     name,
+    category: String(input?.category || '').trim(),
     builtin: false,
     promptRules: String(input?.promptRules || '').trim(),
     lookHint: String(input?.lookHint || '').trim() || base.lookHint,
@@ -562,8 +568,195 @@ export function upsertCustomTemplate(input) {
     updatedAt: Date.now()
   };
   store.customTemplates[id] = tpl;
+  if (tpl.category) {
+    if (!Array.isArray(store.templateCategories)) store.templateCategories = [];
+    if (!store.templateCategories.some((c) => String(c).trim().toLowerCase() === tpl.category.toLowerCase())) {
+      store.templateCategories.push(tpl.category);
+    }
+  }
   saveStore(store);
   return tpl;
+}
+
+export function listTemplateCategories() {
+  const store = getStore();
+  const out = [];
+  const seen = new Set();
+  const pushCat = (raw) => {
+    const c = String(raw || '').trim();
+    if (!c) return;
+    const low = c.toLowerCase();
+    if (seen.has(low)) return;
+    seen.add(low);
+    out.push(c);
+  };
+  for (const t of listAllTemplates()) pushCat(t.category);
+  for (const c of Array.isArray(store.templateCategories) ? store.templateCategories : []) pushCat(c);
+  return out;
+}
+
+export function addTemplateCategory(name) {
+  const clean = String(name || '').trim();
+  if (!clean) throw new Error('分类名称不能为空');
+  const store = getStore();
+  if (!Array.isArray(store.templateCategories)) store.templateCategories = [];
+  if (listTemplateCategories().some((c) => c.toLowerCase() === clean.toLowerCase())) {
+    throw new Error(`模板分类「${clean}」已存在`);
+  }
+  store.templateCategories.push(clean);
+  saveStore(store);
+  return clean;
+}
+
+export function renameTemplateCategory(oldName, newName) {
+  const from = String(oldName || '').trim();
+  const to = String(newName || '').trim();
+  if (!from || !to) throw new Error('分类名称不能为空');
+  if (from.toLowerCase() === to.toLowerCase()) return { updatedCount: 0 };
+  const store = getStore();
+  if (!Array.isArray(store.templateCategories)) store.templateCategories = [];
+
+  const nextCats = [];
+  const seen = new Set();
+  for (const c of store.templateCategories) {
+    const val = String(c || '').trim();
+    if (!val) continue;
+    const mapped = val.toLowerCase() === from.toLowerCase() ? to : val;
+    const low = mapped.toLowerCase();
+    if (!seen.has(low)) {
+      seen.add(low);
+      nextCats.push(mapped);
+    }
+  }
+  if (!seen.has(to.toLowerCase())) nextCats.push(to);
+  store.templateCategories = nextCats;
+
+  let updatedCount = 0;
+  for (const tpl of Object.values(store.customTemplates || {})) {
+    if (tpl && String(tpl.category || '').trim().toLowerCase() === from.toLowerCase()) {
+      tpl.category = to;
+      tpl.updatedAt = Date.now();
+      updatedCount++;
+    }
+  }
+  saveStore(store);
+  return { updatedCount };
+}
+
+export function deleteTemplateCategory(name) {
+  const target = String(name || '').trim();
+  if (!target) return { movedToUncategorized: 0 };
+  const store = getStore();
+  if (Array.isArray(store.templateCategories)) {
+    store.templateCategories = store.templateCategories.filter(
+      (c) => String(c || '').trim().toLowerCase() !== target.toLowerCase()
+    );
+  }
+  let movedToUncategorized = 0;
+  for (const tpl of Object.values(store.customTemplates || {})) {
+    if (tpl && String(tpl.category || '').trim().toLowerCase() === target.toLowerCase()) {
+      tpl.category = '';
+      tpl.updatedAt = Date.now();
+      movedToUncategorized++;
+    }
+  }
+  saveStore(store);
+  return { movedToUncategorized };
+}
+
+// ========================
+// Library Folders Manager (Orthogonal to Tags & Work Filters!)
+// ========================
+export function listLibraryFolders() {
+  const store = getStore();
+  return Object.values(store.libraryFolders || {})
+    .filter((f) => f && f.id && f.name)
+    .sort((a, b) => (a.createdAt || a.updatedAt || 0) - (b.createdAt || b.updatedAt || 0));
+}
+
+export function getLibraryFolderById(folderId) {
+  const id = String(folderId || '').trim();
+  if (!id) return null;
+  const f = getStore().libraryFolders?.[id];
+  return f && f.id && f.name ? f : null;
+}
+
+export function upsertLibraryFolder({ id = '', name = '' } = {}) {
+  const cleanName = String(name || '').trim();
+  if (!cleanName) throw new Error('文件夹名称不能为空');
+  const store = getStore();
+  if (!store.libraryFolders || typeof store.libraryFolders !== 'object') {
+    store.libraryFolders = {};
+  }
+  const reqId = String(id || '').trim();
+  const existing = reqId && store.libraryFolders[reqId] ? store.libraryFolders[reqId] : null;
+  const duplicate = Object.values(store.libraryFolders).find(
+    (f) => f && f.id !== existing?.id && String(f.name || '').trim().toLowerCase() === cleanName.toLowerCase()
+  );
+  if (duplicate) throw new Error(`文件夹「${cleanName}」已存在`);
+
+  const now = Date.now();
+  const finalId = existing
+    ? existing.id
+    : 'fld_' + now.toString(36) + '_' + Math.random().toString(36).slice(2, 6);
+
+  const folder = {
+    id: finalId,
+    name: cleanName,
+    createdAt: existing?.createdAt || now,
+    updatedAt: now
+  };
+  store.libraryFolders[finalId] = folder;
+  saveStore(store);
+  return { folder, isUpdate: Boolean(existing) };
+}
+
+export function deleteLibraryFolder(folderId) {
+  const id = String(folderId || '').trim();
+  if (!id) return { deleted: false, movedBackCount: 0 };
+  const store = getStore();
+  if (!store.libraryFolders?.[id]) return { deleted: false, movedBackCount: 0 };
+  delete store.libraryFolders[id];
+  let movedBackCount = 0;
+  for (const rec of Object.values(store.records || {})) {
+    if (rec && rec.folderId === id) {
+      rec.folderId = '';
+      movedBackCount++;
+    }
+  }
+  saveStore(store);
+  return { deleted: true, movedBackCount };
+}
+
+export function assignRecordToFolder(recordId, folderId = '') {
+  const rid = String(recordId || '').trim();
+  const fid = String(folderId || '').trim();
+  const store = getStore();
+  const rec = store.records?.[rid];
+  if (!rec) return null;
+  if (fid && !store.libraryFolders?.[fid]) {
+    throw new Error('目标文件夹不存在');
+  }
+  rec.folderId = fid;
+  saveStore(store);
+  return rec;
+}
+
+export function assignRecordsToFolderBatch(recordIds = [], folderId = '') {
+  const fid = String(folderId || '').trim();
+  const store = getStore();
+  if (fid && !store.libraryFolders?.[fid]) {
+    throw new Error('目标文件夹不存在');
+  }
+  let moved = 0;
+  for (const rawId of Array.isArray(recordIds) ? recordIds : []) {
+    const rec = store.records?.[String(rawId || '').trim()];
+    if (!rec) continue;
+    rec.folderId = fid;
+    moved++;
+  }
+  if (moved > 0) saveStore(store);
+  return moved;
 }
 
 export function deleteCustomTemplate(tplId) {
@@ -600,6 +793,7 @@ export function sanitizeTemplateDraft(raw = {}) {
   return {
     id: safeId,
     name,
+    category: String(raw?.category ?? '').trim(),
     promptRules: String(raw?.promptRules ?? '').trim(),
     lookHint: String(raw?.lookHint ?? '').trim() || base.lookHint,
     personaHint: String(raw?.personaHint ?? '').trim() || base.personaHint,
@@ -628,6 +822,7 @@ export function exportTemplatesPayload(templateIds = null) {
   const templates = selected.map((t) => ({
     id: t.builtin ? '' : t.id,
     name: t.name,
+    category: t.category || '',
     promptRules: t.promptRules || '',
     lookHint: t.lookHint || '',
     personaHint: t.personaHint || '',
@@ -801,6 +996,7 @@ export function buildAiTemplateSpecGuide({ baseTemplateId = 'general_rp', requir
     templates: [
       {
         name: baseTpl.builtin ? `${baseTpl.name}（示例参考）` : baseTpl.name,
+        category: baseTpl.category || '自定义分类',
         promptRules: baseTpl.promptRules,
         lookHint: baseTpl.lookHint,
         personaHint: baseTpl.personaHint,
@@ -835,6 +1031,7 @@ export function buildAiTemplateSpecGuide({ baseTemplateId = 'general_rp', requir
     '| 字段名 | 必填 | 用途说明与编写要点 |',
     '| :--- | :---: | :--- |',
     '| `name` | 是 | 模板名称，简短清晰（如「仙侠宗门长老模板」「克苏鲁调查员模板」） |',
+    '| `category` | 否 | 模板分类（选填，便于在模板页按分类筛选，如「仙侠玄幻」「克苏鲁」「现代都市」） |',
     '| `promptRules` | 是 | 总提示词与文风规范：决定题材侧重、信息密度、描写重心与禁止事项（建议 60~220 字） |',
     '| `lookHint` | 是 | 外貌字段 `look` 的生成引导语：建议明确字数（如 60~140 字）与「用中文分号；分层」要求 |',
     '| `personaHint` | 是 | 性格字段 `persona` 的生成引导语：建议包含性格底色、第一人称自称、时代口癖与反差防 OOC 锚点 |',
@@ -1007,6 +1204,7 @@ export function upsertRecord(input, { pushHistory = true } = {}) {
   const nextCore = {
     name: cleanName,
     work: String(input.work || existing?.work || '').trim(),
+    folderId: input.folderId !== undefined ? String(input.folderId || '').trim() : String(existing?.folderId || '').trim(),
     template: input.template || existing?.template || store.defaultTemplate || 'nsfw_harem',
     keys,
     tags,
@@ -1430,7 +1628,9 @@ export async function exportVaultPayload({ workFilter = '__ALL__', includePortra
     includesPortraits: includePortraits,
     records: filtered,
     portraits,
-    customTemplates: store.customTemplates || {}
+    customTemplates: store.customTemplates || {},
+    templateCategories: Array.isArray(store.templateCategories) ? store.templateCategories : [],
+    libraryFolders: store.libraryFolders || {}
   };
 }
 
@@ -1452,7 +1652,9 @@ export function analyzeImportPayload(payload) {
     fresh,
     conflicts,
     portraits: payload.portraits || {},
-    customTemplates: payload.customTemplates || {}
+    customTemplates: payload.customTemplates || {},
+    templateCategories: Array.isArray(payload.templateCategories) ? payload.templateCategories : [],
+    libraryFolders: payload.libraryFolders || {}
   };
 }
 
@@ -1462,14 +1664,37 @@ export async function applyImportPayload(analysis, strategy = 'skip') {
   let skipped = 0;
   const portraits = analysis.portraits || {};
 
-  // Merge imported custom templates safely
-  if (analysis.customTemplates && typeof analysis.customTemplates === 'object') {
+  // Merge imported custom templates, template categories & library folders safely
+  if (
+    (analysis.customTemplates && typeof analysis.customTemplates === 'object') ||
+    (Array.isArray(analysis.templateCategories) && analysis.templateCategories.length) ||
+    (analysis.libraryFolders && typeof analysis.libraryFolders === 'object')
+  ) {
     const store = getStore();
     if (!store.customTemplates || typeof store.customTemplates !== 'object') store.customTemplates = {};
-    for (const [tid, tpl] of Object.entries(analysis.customTemplates)) {
+    for (const [tid, tpl] of Object.entries(analysis.customTemplates || {})) {
       if (!tid || BUILTIN_TEMPLATES[tid] || !tpl?.name) continue;
       if (!store.customTemplates[tid] || strategy === 'overwrite') {
         store.customTemplates[tid] = { ...tpl, id: tid, builtin: false };
+      }
+    }
+    if (!Array.isArray(store.templateCategories)) store.templateCategories = [];
+    for (const cat of Array.isArray(analysis.templateCategories) ? analysis.templateCategories : []) {
+      const cleanCat = String(cat || '').trim();
+      if (cleanCat && !store.templateCategories.some((c) => String(c).trim().toLowerCase() === cleanCat.toLowerCase())) {
+        store.templateCategories.push(cleanCat);
+      }
+    }
+    if (!store.libraryFolders || typeof store.libraryFolders !== 'object') store.libraryFolders = {};
+    for (const [fid, fld] of Object.entries(analysis.libraryFolders || {})) {
+      if (!fid || !fld?.name) continue;
+      if (!store.libraryFolders[fid] || strategy === 'overwrite') {
+        store.libraryFolders[fid] = {
+          id: fid,
+          name: String(fld.name).trim(),
+          createdAt: fld.createdAt || Date.now(),
+          updatedAt: fld.updatedAt || Date.now()
+        };
       }
     }
     saveStore(store);

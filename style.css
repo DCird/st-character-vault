@@ -473,6 +473,25 @@
   border-color: #6ee7b7;
 }
 
+.cv-pill-folder {
+  background: #eff6ff;
+  color: #1d4ed8;
+  border-color: #93c5fd;
+}
+
+.cv-pill-cat {
+  background: #f5f3ff;
+  color: #6d28d9;
+  border-color: #c4b5fd;
+}
+
+.cv-folder-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+}
+
 .cv-modal .cv-input,
 .cv-modal .cv-select,
 .cv-modal .cv-textarea,

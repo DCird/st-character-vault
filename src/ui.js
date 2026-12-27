@@ -1,17 +1,22 @@
 import {
   BUILTIN_TEMPLATES,
+  addTemplateCategory,
   analyzeImportPayload,
   analyzeTemplatesImport,
   applyImportPayload,
   applyTemplatesImport,
+  assignRecordToFolder,
+  assignRecordsToFolderBatch,
   buildAiTemplateSpecGuide,
   cleanupOrphanPortraits,
   clearAllPendingDrafts,
   compressImageToDataUrl,
   deleteApiPreset,
   deleteCustomTemplate,
+  deleteLibraryFolder,
   deletePortrait,
   deleteRecord,
+  deleteTemplateCategory,
   evaluateBindingForCurrentChat,
   exportStandardWorldbookJson,
   exportTemplatesPayload,
@@ -21,6 +26,7 @@ import {
   findRecordByName,
   getActiveApiPreset,
   getCurrentHostTarget,
+  getLibraryFolderById,
   getPortrait,
   getPortraitStorageStats,
   getSTContext,
@@ -32,11 +38,14 @@ import {
   listAllTemplates,
   listApiPresets,
   listHostCharacters,
+  listLibraryFolders,
   listPendingDrafts,
   listRecords,
+  listTemplateCategories,
   normalizeApiConfig,
   putPortrait,
   removePendingDraftByName,
+  renameTemplateCategory,
   rollbackRecord,
   saveApiPreset,
   savePendingDraft,
@@ -46,6 +55,7 @@ import {
   toggleCharacterBinding,
   toggleChatBinding,
   upsertCustomTemplate,
+  upsertLibraryFolder,
   upsertRecord
 } from './storage.js';
 import {
@@ -747,6 +757,7 @@ export function openEditorModal(initialData, { title = '', diffFrom = null, onSa
     id: initialData?.id || '',
     name: initialData?.name || '',
     work: initialData?.work || '',
+    folderId: initialData?.folderId || '',
     template: initialData?.template || store.defaultTemplate || 'nsfw_harem',
     keys: Array.isArray(initialData?.keys) ? initialData.keys.join(', ') : (initialData?.keys || ''),
     tags: Array.isArray(initialData?.tags) ? initialData.tags.join(', ') : (initialData?.tags || ''),
@@ -782,9 +793,18 @@ export function openEditorModal(initialData, { title = '', diffFrom = null, onSa
 
   const tplSpec = getTemplateSpec(data.template);
   const allTpls = listAllTemplates();
+  const allFolders = listLibraryFolders();
+  const validFolderId = allFolders.some((f) => f.id === data.folderId) ? data.folderId : '';
+  data.folderId = validFolderId;
   const fields = [
     { key: 'name', label: '角色名称（必填）', type: 'input', ph: '例如：阿尔托莉雅' },
     { key: 'work', label: '原作文娱作品', type: 'input', ph: '例如：Fate系列' },
+    {
+      key: 'folderId',
+      label: '所属文件夹（独立于标签与作品筛选，可随时调整）',
+      type: 'select',
+      opts: [['', '未归类（不放入文件夹）'], ...allFolders.map((f) => [f.id, `📁 ${f.name}`])]
+    },
     { key: 'template', label: '档案模板类型', type: 'select', opts: allTpls.map((t) => [t.id, t.builtin ? t.name : `[自定义] ${t.name}`]) },
     { key: 'keys', label: '绿灯触发关键词（逗号分隔，建议含简称/别名）', type: 'input', ph: '例如：阿尔托莉雅, 呆毛王, Saber' },
     { key: 'tags', label: '自定义标签 / 编队分组（逗号分隔，选填）', type: 'input', ph: '例如：踢馆一队, 奇幻' },
@@ -1077,6 +1097,7 @@ function openAiUpdateOptionsModal(rec) {
   document.body.appendChild(overlay);
 }
 
+
 function openTemplateEditorModal(initialTpl = null, onSaved = null) {
   closeSubModal();
   const base = BUILTIN_TEMPLATES.general_rp;
@@ -1084,6 +1105,7 @@ function openTemplateEditorModal(initialTpl = null, onSaved = null) {
   const tpl = {
     id: isEdit ? initialTpl.id : '',
     name: isEdit ? initialTpl.name : (initialTpl?.name ? `${initialTpl.name} - 副本` : ''),
+    category: String(initialTpl?.category || '').trim(),
     promptRules: initialTpl?.promptRules || '',
     lookHint: initialTpl?.lookHint || base.lookHint,
     personaHint: initialTpl?.personaHint || base.personaHint,
@@ -1122,6 +1144,7 @@ function openTemplateEditorModal(initialTpl = null, onSaved = null) {
 
   const specs = [
     { key: 'name', label: '模板名称（必填）', type: 'input', ph: '例如：奇幻冒险战斗模板 / 现代校园恋爱模板' },
+    { key: 'category', label: '模板分类（选填，便于按分类快速筛选）', type: 'input', ph: '例如：仙侠玄幻 / 克苏鲁 / 现代都市 / 后宫唤灵' },
     {
       key: 'promptRules',
       label: '自定义总提示词 / 写作风格规范（AI 手动建档、更新与自动建档协议都会严格遵守）',
@@ -1151,6 +1174,23 @@ function openTemplateEditorModal(initialTpl = null, onSaved = null) {
     c.value = tpl[s.key] || '';
     c.placeholder = s.ph || '';
     w.appendChild(c);
+    if (s.key === 'category') {
+      const existingCats = listTemplateCategories();
+      if (existingCats.length > 0) {
+        const catQuickRow = el('div', 'cv-row');
+        catQuickRow.style.gap = '4px';
+        catQuickRow.appendChild(el('span', 'cv-muted', '快速选已有分类：'));
+        for (const catName of existingCats) {
+          const cb = el('button', 'cv-btn cv-btn-xs', catName);
+          cb.type = 'button';
+          cb.addEventListener('click', () => {
+            c.value = catName;
+          });
+          catQuickRow.appendChild(cb);
+        }
+        w.appendChild(catQuickRow);
+      }
+    }
     modal.appendChild(w);
     ctrls[s.key] = c;
   }
@@ -1194,6 +1234,7 @@ function openTemplateEditorModal(initialTpl = null, onSaved = null) {
   overlay.appendChild(modal);
   document.body.appendChild(overlay);
 }
+
 
 function openTemplateImportModal(onImported = null) {
   closeSubModal();
@@ -1363,6 +1404,7 @@ function openTemplateImportModal(onImported = null) {
   document.body.appendChild(overlay);
 }
 
+
 function openAiTemplateMakerModal(onSaved = null) {
   closeSubModal();
   const store = getStore();
@@ -1508,17 +1550,353 @@ function openAiTemplateMakerModal(onSaved = null) {
   document.body.appendChild(overlay);
 }
 
+function openTemplateCategoriesModal(onChanged = null) {
+  closeSubModal();
+  const overlay = el('div', 'cv-sub-overlay');
+  overlay.id = SUB_OVERLAY_ID;
+  const modal = el('div', 'cv-sub-modal');
+  modal.style.maxWidth = '460px';
+
+  const head = el('div', 'cv-row');
+  head.style.justifyContent = 'space-between';
+  const titleEl = el('div', '', '管理模板分类');
+  titleEl.style.cssText = 'font-size:14px;font-weight:700;color:#0369a1;';
+  const closeBtn = el('button', 'cv-btn cv-btn-sm', '完成');
+  closeBtn.type = 'button';
+  closeBtn.addEventListener('click', () => closeSubModal());
+  head.append(titleEl, closeBtn);
+
+  const addRow = el('div', 'cv-row');
+  const newCatInp = el('input', 'cv-input');
+  newCatInp.type = 'text';
+  newCatInp.style.flex = '1';
+  newCatInp.placeholder = '输入新分类名称（如：仙侠玄幻 / 克苏鲁 / 现代都市）';
+  const addCatBtn = el('button', 'cv-btn cv-btn-primary cv-btn-sm', '+ 新建分类');
+  addCatBtn.type = 'button';
+  addRow.append(newCatInp, addCatBtn);
+
+  const listWrap = el('div', 'cv-compact-list');
+
+  const renderList = () => {
+    listWrap.textContent = '';
+    const cats = listTemplateCategories();
+    const allTpls = listAllTemplates();
+    if (!cats.length) {
+      listWrap.appendChild(el('div', 'cv-muted', '暂无模板分类，可在上方直接新建。'));
+      return;
+    }
+    for (const catName of cats) {
+      const customCnt = allTpls.filter((t) => !t.builtin && String(t.category || '').trim() === catName).length;
+      const builtinCnt = allTpls.filter((t) => t.builtin && String(t.category || '').trim() === catName).length;
+      const row = el('div', 'cv-compact-row');
+      const info = el('div', 'cv-compact-info');
+      info.append(
+        el('span', 'cv-compact-name', catName),
+        el('span', 'cv-pill', `${customCnt + builtinCnt} 套`)
+      );
+      if (builtinCnt > 0) info.appendChild(el('span', 'cv-pill', '含内置'));
+
+      const acts = el('div', 'cv-compact-acts');
+      const renBtn = el('button', 'cv-btn cv-btn-xs cv-btn-info', '重命名');
+      renBtn.type = 'button';
+      renBtn.addEventListener('click', () => {
+        const next = window.prompt(`重命名模板分类「${catName}」：`, catName);
+        if (!next || !next.trim() || next.trim() === catName) return;
+        try {
+          renameTemplateCategory(catName, next.trim());
+          showToast(`已将分类「${catName}」重命名为「${next.trim()}」`, 'success', { logAction: '重命名模板分类' });
+          renderList();
+          if (typeof onChanged === 'function') onChanged();
+        } catch (err) {
+          showToast(err.message || String(err), 'error');
+        }
+      });
+
+      const delBtn = el('button', 'cv-btn cv-btn-xs cv-btn-danger', '删除');
+      delBtn.type = 'button';
+      delBtn.addEventListener('click', () => {
+        if (!window.confirm(`确认删除模板分类「${catName}」吗？（该分类下的自定义模板不会删除，将自动移回「未分类」）`)) return;
+        const { movedToUncategorized } = deleteTemplateCategory(catName);
+        showToast(
+          `已删除模板分类「${catName}」${movedToUncategorized ? `（${movedToUncategorized} 套自定义模板已移回未分类）` : ''}`,
+          'info',
+          { logAction: '删除模板分类' }
+        );
+        renderList();
+        if (typeof onChanged === 'function') onChanged();
+      });
+
+      acts.append(renBtn, delBtn);
+      row.append(info, acts);
+      listWrap.appendChild(row);
+    }
+  };
+
+  const doAddCat = () => {
+    const nm = newCatInp.value.trim();
+    if (!nm) return;
+    try {
+      addTemplateCategory(nm);
+      newCatInp.value = '';
+      showToast(`已新建模板分类「${nm}」`, 'success', { logAction: '新建模板分类' });
+      renderList();
+      if (typeof onChanged === 'function') onChanged();
+    } catch (err) {
+      showToast(err.message || String(err), 'error');
+    }
+  };
+  addCatBtn.addEventListener('click', doAddCat);
+  newCatInp.addEventListener('keydown', (ev) => {
+    if (ev.key === 'Enter') {
+      ev.preventDefault();
+      doAddCat();
+    }
+  });
+
+  renderList();
+  modal.append(
+    head,
+    el('div', 'cv-muted', '删除分类仅将该分类下的自定义模板移回「未分类」，绝不会删除模板本身。'),
+    addRow,
+    listWrap
+  );
+  overlay.addEventListener('click', (ev) => {
+    if (ev.target === overlay) closeSubModal();
+  });
+  overlay.appendChild(modal);
+  document.body.appendChild(overlay);
+  newCatInp.focus();
+}
+
+function openLibraryFoldersModal(onChanged = null) {
+  closeSubModal();
+  const overlay = el('div', 'cv-sub-overlay');
+  overlay.id = SUB_OVERLAY_ID;
+  const modal = el('div', 'cv-sub-modal');
+  modal.style.maxWidth = '460px';
+
+  const head = el('div', 'cv-row');
+  head.style.justifyContent = 'space-between';
+  const titleEl = el('div', '', '管理档案库文件夹');
+  titleEl.style.cssText = 'font-size:14px;font-weight:700;color:#0369a1;';
+  const closeBtn = el('button', 'cv-btn cv-btn-sm', '完成');
+  closeBtn.type = 'button';
+  closeBtn.addEventListener('click', () => closeSubModal());
+  head.append(titleEl, closeBtn);
+
+  const addRow = el('div', 'cv-row');
+  const newFldInp = el('input', 'cv-input');
+  newFldInp.type = 'text';
+  newFldInp.style.flex = '1';
+  newFldInp.placeholder = '输入新文件夹名（如：主力后宫 / 反派阵营 / 待攻略）';
+  const addFldBtn = el('button', 'cv-btn cv-btn-primary cv-btn-sm', '+ 新建文件夹');
+  addFldBtn.type = 'button';
+  addRow.append(newFldInp, addFldBtn);
+
+  const listWrap = el('div', 'cv-compact-list');
+
+  const renderList = () => {
+    listWrap.textContent = '';
+    const folders = listLibraryFolders();
+    const records = listRecords();
+    if (!folders.length) {
+      listWrap.appendChild(el('div', 'cv-muted', '还没有自定义文件夹，在上方输入名称即可新建。文件夹与标签/作品筛选互不冲突。'));
+      return;
+    }
+    for (const f of folders) {
+      const cnt = records.filter((r) => r.folderId === f.id).length;
+      const row = el('div', 'cv-compact-row');
+      const info = el('div', 'cv-compact-info');
+      info.append(
+        el('span', 'cv-compact-name', `📁 ${f.name}`),
+        el('span', 'cv-pill', `${cnt} 人`)
+      );
+
+      const acts = el('div', 'cv-compact-acts');
+      const renBtn = el('button', 'cv-btn cv-btn-xs cv-btn-info', '重命名');
+      renBtn.type = 'button';
+      renBtn.addEventListener('click', () => {
+        const next = window.prompt(`重命名文件夹「${f.name}」：`, f.name);
+        if (!next || !next.trim() || next.trim() === f.name) return;
+        try {
+          upsertLibraryFolder({ id: f.id, name: next.trim() });
+          showToast(`已将文件夹重命名为「${next.trim()}」`, 'success', { logAction: '重命名档案文件夹' });
+          renderList();
+          if (typeof onChanged === 'function') onChanged();
+        } catch (err) {
+          showToast(err.message || String(err), 'error');
+        }
+      });
+
+      const delBtn = el('button', 'cv-btn cv-btn-xs cv-btn-danger', '删除');
+      delBtn.type = 'button';
+      delBtn.addEventListener('click', () => {
+        if (!window.confirm(`确认删除文件夹「${f.name}」吗？（文件夹内的 ${cnt} 名角色档案绝不会被删除，将自动移回「未归类」）`)) return;
+        const { movedBackCount } = deleteLibraryFolder(f.id);
+        showToast(
+          `已删除文件夹「${f.name}」${movedBackCount ? `（${movedBackCount} 名角色已移回未归类）` : ''}`,
+          'info',
+          { logAction: '删除档案文件夹' }
+        );
+        renderList();
+        if (typeof onChanged === 'function') onChanged();
+      });
+
+      acts.append(renBtn, delBtn);
+      row.append(info, acts);
+      listWrap.appendChild(row);
+    }
+  };
+
+  const doAddFolder = () => {
+    const nm = newFldInp.value.trim();
+    if (!nm) return;
+    try {
+      const { folder } = upsertLibraryFolder({ name: nm });
+      newFldInp.value = '';
+      showToast(`已新建文件夹「${folder.name}」`, 'success', { logAction: '新建档案文件夹' });
+      renderList();
+      if (typeof onChanged === 'function') onChanged();
+    } catch (err) {
+      showToast(err.message || String(err), 'error');
+    }
+  };
+  addFldBtn.addEventListener('click', doAddFolder);
+  newFldInp.addEventListener('keydown', (ev) => {
+    if (ev.key === 'Enter') {
+      ev.preventDefault();
+      doAddFolder();
+    }
+  });
+
+  renderList();
+  modal.append(
+    head,
+    el('div', 'cv-muted', '文件夹用于按个人习惯归档角色（与标签筛选、作品筛选、搜索独立叠加，互不冲突）；删除文件夹绝不删除角色档案。'),
+    addRow,
+    listWrap
+  );
+  overlay.addEventListener('click', (ev) => {
+    if (ev.target === overlay) closeSubModal();
+  });
+  overlay.appendChild(modal);
+  document.body.appendChild(overlay);
+  newFldInp.focus();
+}
+
+function openMoveRecordFolderModal(rec, onMoved = null) {
+  closeSubModal();
+  const overlay = el('div', 'cv-sub-overlay');
+  overlay.id = SUB_OVERLAY_ID;
+  const modal = el('div', 'cv-sub-modal');
+  modal.style.maxWidth = '420px';
+
+  const head = el('div', 'cv-row');
+  head.style.justifyContent = 'space-between';
+  const titleEl = el('div', '', `归类至文件夹 · ${rec.name}`);
+  titleEl.style.cssText = 'font-size:14px;font-weight:700;color:#0369a1;';
+  const closeBtn = el('button', 'cv-btn cv-btn-sm', '取消');
+  closeBtn.type = 'button';
+  closeBtn.addEventListener('click', () => closeSubModal());
+  head.append(titleEl, closeBtn);
+
+  const curFolder = getLibraryFolderById(rec.folderId);
+  const curHint = el(
+    'div',
+    'cv-muted',
+    curFolder ? `当前所在文件夹：📁 ${curFolder.name}（点击下方任意项立即移动）` : '当前状态：未归类（点击下方文件夹立即归入）'
+  );
+
+  const listWrap = el('div', 'cv-compact-list');
+
+  const moveTo = (folderId, label) => {
+    try {
+      assignRecordToFolder(rec.id, folderId);
+      closeSubModal();
+      showToast(folderId ? `已将「${rec.name}」移入文件夹「${label}」` : `已将「${rec.name}」移出文件夹（未归类）`, 'success', {
+        logAction: '移动角色文件夹'
+      });
+      if (typeof onMoved === 'function') onMoved();
+    } catch (err) {
+      showToast(err.message || String(err), 'error');
+    }
+  };
+
+  // Unfiled option
+  const unfiledRow = el('div', 'cv-compact-row');
+  const unfiledInfo = el('div', 'cv-compact-info');
+  unfiledInfo.append(el('span', 'cv-compact-name', '未归类（移出文件夹）'));
+  if (!curFolder) unfiledInfo.appendChild(el('span', 'cv-pill cv-pill-sync', '当前'));
+  const unfiledBtn = el('button', `cv-btn cv-btn-xs ${!curFolder ? '' : 'cv-btn-warn'}`, !curFolder ? '当前所在' : '移至未归类');
+  unfiledBtn.type = 'button';
+  unfiledBtn.disabled = !curFolder;
+  unfiledBtn.addEventListener('click', () => moveTo('', '未归类'));
+  unfiledRow.append(unfiledInfo, unfiledBtn);
+  listWrap.appendChild(unfiledRow);
+
+  for (const f of listLibraryFolders()) {
+    const isCur = curFolder?.id === f.id;
+    const row = el('div', 'cv-compact-row');
+    const info = el('div', 'cv-compact-info');
+    info.append(el('span', 'cv-compact-name', `📁 ${f.name}`));
+    if (isCur) info.appendChild(el('span', 'cv-pill cv-pill-sync', '当前'));
+    const pickBtn = el('button', `cv-btn cv-btn-xs ${isCur ? '' : 'cv-btn-primary'}`, isCur ? '当前所在' : '移入此夹');
+    pickBtn.type = 'button';
+    pickBtn.disabled = isCur;
+    pickBtn.addEventListener('click', () => moveTo(f.id, f.name));
+    row.append(info, pickBtn);
+    listWrap.appendChild(row);
+  }
+
+  // Quick create & move in 1 step
+  const quickRow = el('div', 'cv-row');
+  const quickInp = el('input', 'cv-input');
+  quickInp.type = 'text';
+  quickInp.style.flex = '1';
+  quickInp.placeholder = '或输入新文件夹名并直接移入...';
+  const quickBtn = el('button', 'cv-btn cv-btn-success cv-btn-sm', '新建并移入');
+  quickBtn.type = 'button';
+  const doQuick = () => {
+    const nm = quickInp.value.trim();
+    if (!nm) return;
+    try {
+      const { folder } = upsertLibraryFolder({ name: nm });
+      moveTo(folder.id, folder.name);
+    } catch (err) {
+      showToast(err.message || String(err), 'error');
+    }
+  };
+  quickBtn.addEventListener('click', doQuick);
+  quickInp.addEventListener('keydown', (ev) => {
+    if (ev.key === 'Enter') {
+      ev.preventDefault();
+      doQuick();
+    }
+  });
+  quickRow.append(quickInp, quickBtn);
+
+  modal.append(head, curHint, listWrap, quickRow);
+  overlay.addEventListener('click', (ev) => {
+    if (ev.target === overlay) closeSubModal();
+  });
+  overlay.appendChild(modal);
+  document.body.appendChild(overlay);
+}
+
 // ========================
 // Main Character Vault Drawer
 // ========================
 export function openVaultModal(initialTab = 'library') {
   closeVaultModal();
   let currentTab = initialTab;
+  let folderFilter = '__ALL__'; // '__ALL__' | '__UNFILED__' | folderId (independent of work/tag/search)
   let searchText = '';
   let workFilter = '__ALL__';
   let tagFilter = '__ALL__';
   let onlySynced = false;
   let batchSelectMode = false;
+  let tplCategoryFilter = '__ALL__'; // '__ALL__' | '__UNCATEGORIZED__' | categoryName
+  let tplSearchText = '';
   let logFilter = 'all';
   const selectedIds = new Set();
   let syncedNames = new Set();
@@ -1538,7 +1916,7 @@ export function openVaultModal(initialTab = 'library') {
   const masterBadge = el('span', 'cv-badge-ver', '');
   const updateHeaderState = () => {
     const enabled = getStore().pluginEnabled !== false;
-    masterBadge.textContent = enabled ? 'v1.6.6 独立版' : 'v1.6.6 · 总开关已关';
+    masterBadge.textContent = enabled ? 'v1.7.0 独立版' : 'v1.7.0 · 总开关已关';
     masterBadge.style.background = enabled ? 'rgba(255, 255, 255, 0.2)' : 'rgba(244, 63, 94, 0.85)';
   };
   titleWrap.append(el('span', '', '万界角色档案库'), masterBadge);
@@ -1591,11 +1969,19 @@ export function openVaultModal(initialTab = 'library') {
   // --- TAB 1: LIBRARY ---
   const renderLibraryTab = async () => {
     const records = listRecords();
+    const folders = listLibraryFolders();
+    const folderMap = new Map(folders.map((f) => [f.id, f]));
+    if (folderFilter !== '__ALL__' && folderFilter !== '__UNFILED__' && !folderMap.has(folderFilter)) {
+      folderFilter = '__ALL__';
+    }
     const works = Array.from(new Set(records.map((r) => r.work || '未分类'))).sort();
     const allTags = Array.from(new Set(records.flatMap((r) => r.tags || []))).sort();
 
     const getFiltered = () =>
       records.filter((r) => {
+        const hasValidFolder = Boolean(r.folderId && folderMap.has(r.folderId));
+        if (folderFilter === '__UNFILED__' && hasValidFolder) return false;
+        if (folderFilter !== '__ALL__' && folderFilter !== '__UNFILED__' && r.folderId !== folderFilter) return false;
         if (workFilter !== '__ALL__' && (r.work || '未分类') !== workFilter) return false;
         if (tagFilter !== '__ALL__' && !(r.tags || []).includes(tagFilter)) return false;
         if (onlySynced && !syncedNames.has(r.name)) return false;
@@ -1605,6 +1991,40 @@ export function openVaultModal(initialTab = 'library') {
         }
         return true;
       });
+
+    // --- Independent Folder Classification Bar (Orthogonal to Tags & Work Filter) ---
+    const folderCard = el('div', 'cv-card');
+    folderCard.style.padding = '8px 10px';
+    const folderHead = el('div', 'cv-row');
+    folderHead.style.justifyContent = 'space-between';
+    const fldTitle = el('span', 'cv-muted', `📁 文件夹分类（独立于标签与作品筛选，支持叠加组合）`);
+    fldTitle.style.fontWeight = '700';
+    fldTitle.style.color = '#334155';
+    const manageFldBtn = el('button', 'cv-btn cv-btn-xs cv-btn-info', folders.length ? '管理 / 新建文件夹' : '+ 新建文件夹');
+    manageFldBtn.type = 'button';
+    manageFldBtn.addEventListener('click', () => openLibraryFoldersModal(() => renderBodyOnly()));
+    folderHead.append(fldTitle, manageFldBtn);
+
+    const folderBar = el('div', 'cv-folder-bar');
+    const unfiledCount = records.filter((r) => !r.folderId || !folderMap.has(r.folderId)).length;
+    const makeFldChip = (val, label) => {
+      const active = folderFilter === val;
+      const b = el('button', `cv-btn cv-btn-xs ${active ? 'cv-btn-primary' : ''}`, label);
+      b.type = 'button';
+      b.addEventListener('click', () => {
+        folderFilter = val;
+        renderBodyOnly();
+      });
+      return b;
+    };
+    folderBar.appendChild(makeFldChip('__ALL__', `📂 全部 (${records.length})`));
+    folderBar.appendChild(makeFldChip('__UNFILED__', `未归类 (${unfiledCount})`));
+    for (const f of folders) {
+      const cnt = records.filter((r) => r.folderId === f.id).length;
+      folderBar.appendChild(makeFldChip(f.id, `📁 ${f.name} (${cnt})`));
+    }
+    folderCard.append(folderHead, folderBar);
+    body.appendChild(folderCard);
 
     const toolbar = el('div', 'cv-card');
     const topRow = el('div', 'cv-row');
@@ -1637,7 +2057,10 @@ export function openVaultModal(initialTab = 'library') {
 
     const newBtn = el('button', 'cv-btn cv-btn-sm cv-btn-primary', '+ 手动建档');
     newBtn.type = 'button';
-    newBtn.addEventListener('click', () => openEditorModal({}));
+    newBtn.addEventListener('click', () => {
+      const preFolderId = folderFilter !== '__ALL__' && folderFilter !== '__UNFILED__' ? folderFilter : '';
+      openEditorModal({ folderId: preFolderId });
+    });
 
     const batchSyncBtn = el('button', 'cv-btn cv-btn-sm cv-btn-success', '');
     batchSyncBtn.type = 'button';
@@ -1660,7 +2083,7 @@ export function openVaultModal(initialTab = 'library') {
       }
     });
 
-    const batchManageBtn = el('button', `cv-btn cv-btn-sm ${batchSelectMode ? 'cv-btn-danger' : 'cv-btn-warn'}`, batchSelectMode ? '退出批量删除' : '批量删除');
+    const batchManageBtn = el('button', `cv-btn cv-btn-sm ${batchSelectMode ? 'cv-btn-danger' : 'cv-btn-warn'}`, batchSelectMode ? '退出批量管理' : '批量管理');
     batchManageBtn.type = 'button';
     batchManageBtn.disabled = !records.length;
     batchManageBtn.addEventListener('click', () => {
@@ -1689,9 +2112,10 @@ export function openVaultModal(initialTab = 'library') {
 
     let selAllBtn = null;
     let delBatchBtn = null;
+    let moveBatchBtn = null;
     if (batchSelectMode) {
       const batchBar = el('div', 'cv-row');
-      batchBar.style.cssText = 'padding-top:6px;border-top:1px dashed #fda4af;';
+      batchBar.style.cssText = 'padding-top:6px;border-top:1px dashed #cbd5e1;';
       selAllBtn = el('button', 'cv-btn cv-btn-sm', '');
       selAllBtn.type = 'button';
       selAllBtn.addEventListener('click', () => {
@@ -1704,6 +2128,27 @@ export function openVaultModal(initialTab = 'library') {
         selectedIds.clear();
         renderLibraryResultsOnly();
       });
+
+      const moveTargetSel = el('select', 'cv-select cv-select-inline');
+      moveTargetSel.appendChild(new Option('目标：未归类（移出文件夹）', ''));
+      for (const f of folders) moveTargetSel.appendChild(new Option(`目标：📁 ${f.name}`, f.id));
+      moveBatchBtn = el('button', 'cv-btn cv-btn-sm cv-btn-info', '批量移入文件夹');
+      moveBatchBtn.type = 'button';
+      moveBatchBtn.addEventListener('click', () => {
+        const ids = Array.from(selectedIds);
+        if (!ids.length) return;
+        const targetId = moveTargetSel.value;
+        const targetLabel = targetId ? (folderMap.get(targetId)?.name || targetId) : '未归类';
+        const moved = assignRecordsToFolderBatch(ids, targetId);
+        selectedIds.clear();
+        showToast(
+          targetId ? `已将 ${moved} 名角色批量移入文件夹「${targetLabel}」` : `已将 ${moved} 名角色批量移回「未归类」`,
+          'success',
+          { logAction: '批量移动档案文件夹' }
+        );
+        renderBodyOnly();
+      });
+
       delBatchBtn = el('button', 'cv-btn cv-btn-sm cv-btn-danger', '');
       delBatchBtn.type = 'button';
       delBatchBtn.addEventListener('click', async () => {
@@ -1722,7 +2167,7 @@ export function openVaultModal(initialTab = 'library') {
           renderAll();
         });
       });
-      batchBar.append(selAllBtn, clearSelBtn, delBatchBtn);
+      batchBar.append(selAllBtn, clearSelBtn, moveTargetSel, moveBatchBtn, delBatchBtn);
       toolbar.appendChild(batchBar);
     }
 
@@ -1737,6 +2182,10 @@ export function openVaultModal(initialTab = 'library') {
       batchSyncBtn.textContent = `同步当前 ${filtered.length} 人到本聊`;
       batchSyncBtn.disabled = !filtered.length || !hasWorldbookWriteCapability();
       if (selAllBtn) selAllBtn.textContent = `全选当前 (${filtered.length})`;
+      if (moveBatchBtn) {
+        moveBatchBtn.textContent = `移入文件夹 (${selectedIds.size})`;
+        moveBatchBtn.disabled = selectedIds.size === 0;
+      }
       if (delBatchBtn) {
         delBatchBtn.textContent = `确认删除已选 ${selectedIds.size} 人（含世界书条目）`;
         delBatchBtn.disabled = selectedIds.size === 0;
@@ -1926,6 +2375,8 @@ export function openVaultModal(initialTab = 'library') {
           const info = el('div', 'cv-compact-info');
           const nameSpan = el('span', 'cv-compact-name', rec.name);
           info.appendChild(nameSpan);
+          const recFld = rec.folderId ? folderMap.get(rec.folderId) : null;
+          if (recFld) info.appendChild(el('span', 'cv-pill cv-pill-folder', `📁 ${recFld.name}`));
           if (rec.work) info.appendChild(el('span', 'cv-pill', rec.work));
           if (isSynced) info.appendChild(el('span', 'cv-pill cv-pill-sync', '已同步'));
           else if (isMutedHere) info.appendChild(el('span', 'cv-pill', '本聊已排除'));
@@ -1954,6 +2405,10 @@ export function openVaultModal(initialTab = 'library') {
           const updBtn = el('button', 'cv-btn cv-btn-xs cv-btn-info', '更新');
           updBtn.type = 'button';
           updBtn.addEventListener('click', () => openAiUpdateOptionsModal(rec));
+          const fldBtn = el('button', 'cv-btn cv-btn-xs', '夹');
+          fldBtn.type = 'button';
+          fldBtn.title = '归类到文件夹';
+          fldBtn.addEventListener('click', () => openMoveRecordFolderModal(rec, () => renderBodyOnly()));
           const picBtn = el('button', 'cv-btn cv-btn-xs', '图');
           picBtn.type = 'button';
           picBtn.title = '立绘管理';
@@ -1976,7 +2431,7 @@ export function openVaultModal(initialTab = 'library') {
             });
           });
 
-          cActs.append(syncBtn, updBtn, picBtn, edBtn, dlBtn);
+          cActs.append(syncBtn, updBtn, fldBtn, picBtn, edBtn, dlBtn);
           row.append(miniAv, info, cActs);
           grid.appendChild(row);
           continue;
@@ -2043,6 +2498,8 @@ export function openVaultModal(initialTab = 'library') {
 
         const pills = el('div', 'cv-row');
         pills.style.gap = '4px';
+        const recFld = rec.folderId ? folderMap.get(rec.folderId) : null;
+        if (recFld) pills.appendChild(el('span', 'cv-pill cv-pill-folder', `📁 ${recFld.name}`));
         if (rec.work) pills.appendChild(el('span', 'cv-pill', rec.work));
         if (syncedNames.has(rec.name)) pills.appendChild(el('span', 'cv-pill cv-pill-sync', '本聊已启用'));
         else if (isMutedHere) pills.appendChild(el('span', 'cv-pill', '本聊已排除'));
@@ -2084,6 +2541,10 @@ export function openVaultModal(initialTab = 'library') {
         aiUpdBtn.type = 'button';
         aiUpdBtn.addEventListener('click', () => openAiUpdateOptionsModal(rec));
 
+        const fldCardBtn = el('button', 'cv-btn cv-btn-sm', '📁 归类');
+        fldCardBtn.type = 'button';
+        fldCardBtn.addEventListener('click', () => openMoveRecordFolderModal(rec, () => renderBodyOnly()));
+
         const picBtn = el('button', 'cv-btn cv-btn-sm', '立绘');
         picBtn.type = 'button';
         picBtn.addEventListener('click', () => openPortraitModal(rec, () => renderAll()));
@@ -2106,7 +2567,7 @@ export function openVaultModal(initialTab = 'library') {
           });
         });
 
-        acts.append(syncBtn, aiUpdBtn, picBtn, editBtn, delBtn);
+        acts.append(syncBtn, aiUpdBtn, fldCardBtn, picBtn, editBtn, delBtn);
         card.appendChild(acts);
         grid.appendChild(card);
       }
@@ -3230,16 +3691,45 @@ export function openVaultModal(initialTab = 'library') {
     const store = getStore();
     const allTemplates = listAllTemplates();
     const customCount = allTemplates.filter((t) => !t.builtin).length;
+    const allCats = listTemplateCategories();
+    const isTplCompact = store.templateViewMode === 'compact';
+
+    if (
+      tplCategoryFilter !== '__ALL__' &&
+      tplCategoryFilter !== '__UNCATEGORIZED__' &&
+      !allCats.includes(tplCategoryFilter)
+    ) {
+      tplCategoryFilter = '__ALL__';
+    }
 
     const topCard = el('div', 'cv-card');
     const headRow = el('div', 'cv-row');
     headRow.style.justifyContent = 'space-between';
     const headTitle = el('div', '', `建档模板管理（共 ${allTemplates.length} 套 · 自定义 ${customCount} 套）`);
     headTitle.style.cssText = 'font-size:13px;font-weight:700;color:#0f172a;';
+
+    const headActs = el('div', 'cv-row');
+    const tplViewBtn = el(
+      'button',
+      `cv-btn cv-btn-sm ${isTplCompact ? 'cv-btn-primary' : 'cv-btn-info'}`,
+      isTplCompact ? '切回卡片视图' : '紧凑横栏视图'
+    );
+    tplViewBtn.type = 'button';
+    tplViewBtn.addEventListener('click', () => {
+      const s = getStore();
+      s.templateViewMode = s.templateViewMode === 'compact' ? 'card' : 'compact';
+      saveStore(s);
+      renderBodyOnly();
+    });
+
     const addTplBtn = el('button', 'cv-btn cv-btn-primary cv-btn-sm', '+ 新建自定义模板');
     addTplBtn.type = 'button';
-    addTplBtn.addEventListener('click', () => openTemplateEditorModal(null, () => renderBodyOnly()));
-    headRow.append(headTitle, addTplBtn);
+    addTplBtn.addEventListener('click', () => {
+      const preCat = tplCategoryFilter !== '__ALL__' && tplCategoryFilter !== '__UNCATEGORIZED__' ? tplCategoryFilter : '';
+      openTemplateEditorModal(preCat ? { category: preCat } : null, () => renderBodyOnly());
+    });
+    headActs.append(tplViewBtn, addTplBtn);
+    headRow.append(headTitle, headActs);
 
     const toolRow = el('div', 'cv-row');
     const aiMakerBtn = el('button', 'cv-btn cv-btn-success cv-btn-sm', '🤖 AI 制作模板助手');
@@ -3255,7 +3745,7 @@ export function openVaultModal(initialTab = 'library') {
     expAllTplBtn.addEventListener('click', () => {
       const payload = exportTemplatesPayload(null);
       if (!payload.count) {
-        showToast('当前还没有自定义模板；你也可以点击下方任意模板卡片的「导出JSON」单独导出参考', 'info');
+        showToast('当前还没有自定义模板；你也可以点击下方任意模板的「导出」单独导出参考', 'info');
         return;
       }
       const stamp = new Date().toISOString().slice(0, 10);
@@ -3263,80 +3753,208 @@ export function openVaultModal(initialTab = 'library') {
       showToast(`已导出 ${payload.count} 套自定义建档模板`, 'success', { logAction: '批量导出角色模板' });
     });
 
-    toolRow.append(aiMakerBtn, impTplBtn, expAllTplBtn);
+    const catMgrBtn = el('button', 'cv-btn cv-btn-sm', '管理模板分类');
+    catMgrBtn.type = 'button';
+    catMgrBtn.addEventListener('click', () => openTemplateCategoriesModal(() => renderBodyOnly()));
 
-    topCard.append(
-      headRow,
-      toolRow,
-      el('div', 'cv-muted', '支持单独/批量导入导出模板 JSON，或用「AI 制作模板助手」直接生成 / 复制完整说明书给外部 AI 定制成品模板。设为默认后，手动建档、扫描建档、自动建档协议与世界书标题同步生效。')
-    );
+    toolRow.append(aiMakerBtn, impTplBtn, expAllTplBtn, catMgrBtn);
+
+    // Search + Category filter bar
+    const filterRow = el('div', 'cv-row');
+    const tplSearchInp = el('input', 'cv-input');
+    tplSearchInp.type = 'search';
+    tplSearchInp.style.flex = '1';
+    tplSearchInp.placeholder = '搜索模板名 / 分类 / 提示词...';
+    tplSearchInp.value = tplSearchText;
+    filterRow.appendChild(tplSearchInp);
+
+    const catBar = el('div', 'cv-folder-bar');
+    const uncatCount = allTemplates.filter((t) => !String(t.category || '').trim()).length;
+    const makeCatChip = (val, label) => {
+      const active = tplCategoryFilter === val;
+      const b = el('button', `cv-btn cv-btn-xs ${active ? 'cv-btn-primary' : ''}`, label);
+      b.type = 'button';
+      b.addEventListener('click', () => {
+        tplCategoryFilter = val;
+        renderBodyOnly();
+      });
+      return b;
+    };
+    catBar.appendChild(makeCatChip('__ALL__', `全部 (${allTemplates.length})`));
+    if (uncatCount > 0) catBar.appendChild(makeCatChip('__UNCATEGORIZED__', `未分类 (${uncatCount})`));
+    for (const c of allCats) {
+      const cnt = allTemplates.filter((t) => String(t.category || '').trim() === c).length;
+      catBar.appendChild(makeCatChip(c, `${c} (${cnt})`));
+    }
+
+    topCard.append(headRow, toolRow, filterRow, catBar);
     body.appendChild(topCard);
 
-    for (const t of allTemplates) {
-      const card = el('div', 'cv-card');
-      const isDef = store.defaultTemplate === t.id;
-      if (isDef) card.style.borderColor = '#4f46e5';
+    const tplResultsSlot = el('div', '');
+    tplResultsSlot.style.cssText = 'display:flex;flex-direction:column;gap:8px;';
+    body.appendChild(tplResultsSlot);
 
-      const r1 = el('div', 'cv-row');
-      r1.style.justifyContent = 'space-between';
-      const titleBox = el('div', 'cv-row');
-      titleBox.append(
-        el('span', 'cv-pill', t.builtin ? '内置' : '自定义'),
-        el('strong', '', t.name)
-      );
-      if (isDef) titleBox.appendChild(el('span', 'cv-pill cv-pill-sync', '★ 当前默认'));
+    const renderTemplateResultsOnly = () => {
+      tplResultsSlot.textContent = '';
+      const filteredTpls = allTemplates.filter((t) => {
+        const cat = String(t.category || '').trim();
+        if (tplCategoryFilter === '__UNCATEGORIZED__' && cat) return false;
+        if (tplCategoryFilter !== '__ALL__' && tplCategoryFilter !== '__UNCATEGORIZED__' && cat !== tplCategoryFilter) return false;
+        if (tplSearchText) {
+          const hay = `${t.name} ${cat} ${t.promptRules || ''} ${t.q2Label || ''} ${t.q3Label || ''} ${t.wbExtraSection || ''}`.toLowerCase();
+          if (!hay.includes(tplSearchText.toLowerCase())) return false;
+        }
+        return true;
+      });
 
-      const acts = el('div', 'cv-row');
-      if (!isDef) {
-        const useBtn = el('button', 'cv-btn cv-btn-sm cv-btn-success', '设为默认');
-        useBtn.type = 'button';
-        useBtn.addEventListener('click', async () => {
-          const s = getStore();
-          s.defaultTemplate = t.id;
-          saveStore(s);
-          if (s.pluginEnabled !== false && s.autoBindProtocolWorldbook && hasWorldbookWriteCapability()) {
-            await syncProtocolEntryToChatWorldbook(t.id).catch(() => {});
-          }
-          showToast(`已切换默认模板为「${t.name}」并同步自动建档协议`, 'success', { logAction: '切换默认模板' });
-          renderBodyOnly();
-        });
-        acts.appendChild(useBtn);
+      if (!filteredTpls.length) {
+        const empty = el('div', 'cv-card');
+        empty.appendChild(el('div', 'cv-muted', '当前分类或搜索条件下没有匹配的建档模板。'));
+        tplResultsSlot.appendChild(empty);
+        return;
       }
 
-      const expOneBtn = el('button', 'cv-btn cv-btn-sm', '导出JSON');
-      expOneBtn.type = 'button';
-      expOneBtn.addEventListener('click', () => {
+      const makeSetDefaultHandler = (t) => async () => {
+        const s = getStore();
+        s.defaultTemplate = t.id;
+        saveStore(s);
+        if (s.pluginEnabled !== false && s.autoBindProtocolWorldbook && hasWorldbookWriteCapability()) {
+          await syncProtocolEntryToChatWorldbook(t.id).catch(() => {});
+        }
+        showToast(`已切换默认模板为「${t.name}」并同步自动建档协议`, 'success', { logAction: '切换默认模板' });
+        renderBodyOnly();
+      };
+
+      const makeExportHandler = (t) => () => {
         const payload = exportTemplatesPayload([t.id]);
         downloadJson(payload, `character-vault-template-${safeFileSegment(t.name)}.json`);
         showToast(`已导出模板「${t.name}」`, 'success', { logAction: '导出单个角色模板' });
-      });
+      };
 
-      if (t.builtin) {
-        const copyBtn = el('button', 'cv-btn cv-btn-sm cv-btn-info', '复制并自定义');
-        copyBtn.type = 'button';
-        copyBtn.addEventListener('click', () => openTemplateEditorModal({ ...t, id: '', builtin: false }, () => renderBodyOnly()));
-        acts.append(copyBtn, expOneBtn);
-      } else {
-        const editBtn = el('button', 'cv-btn cv-btn-sm cv-btn-info', '编辑提示词');
-        editBtn.type = 'button';
-        editBtn.addEventListener('click', () => openTemplateEditorModal(t, () => renderBodyOnly()));
-        const delBtn = el('button', 'cv-btn cv-btn-sm cv-btn-danger', '删除');
-        delBtn.type = 'button';
-        delBtn.addEventListener('click', () => {
-          if (!window.confirm(`确认删除自定义模板「${t.name}」吗？`)) return;
-          deleteCustomTemplate(t.id);
-          showToast(`已删除自定义模板「${t.name}」`, 'info', { logAction: '删除自定义模板' });
-          renderBodyOnly();
-        });
-        acts.append(editBtn, expOneBtn, delBtn);
+      if (isTplCompact) {
+        const list = el('div', 'cv-compact-list');
+        for (const t of filteredTpls) {
+          const isDef = store.defaultTemplate === t.id;
+          const cat = String(t.category || '').trim();
+          const row = el('div', 'cv-compact-row');
+          if (isDef) row.style.borderColor = '#4f46e5';
+
+          const info = el('div', 'cv-compact-info');
+          info.appendChild(el('span', 'cv-compact-name', t.name));
+          info.appendChild(el('span', 'cv-pill', t.builtin ? '内置' : '自定义'));
+          if (cat) info.appendChild(el('span', 'cv-pill cv-pill-cat', cat));
+          if (isDef) info.appendChild(el('span', 'cv-pill cv-pill-sync', '★ 默认'));
+
+          const acts = el('div', 'cv-compact-acts');
+          if (!isDef) {
+            const useBtn = el('button', 'cv-btn cv-btn-xs cv-btn-success', '默认');
+            useBtn.type = 'button';
+            useBtn.title = '设为默认模板';
+            useBtn.addEventListener('click', makeSetDefaultHandler(t));
+            acts.appendChild(useBtn);
+          }
+          if (t.builtin) {
+            const copyBtn = el('button', 'cv-btn cv-btn-xs cv-btn-info', '复');
+            copyBtn.type = 'button';
+            copyBtn.title = '复制并自定义';
+            copyBtn.addEventListener('click', () => openTemplateEditorModal({ ...t, id: '', builtin: false }, () => renderBodyOnly()));
+            acts.appendChild(copyBtn);
+          } else {
+            const editBtn = el('button', 'cv-btn cv-btn-xs cv-btn-info', '编');
+            editBtn.type = 'button';
+            editBtn.title = '编辑模板';
+            editBtn.addEventListener('click', () => openTemplateEditorModal(t, () => renderBodyOnly()));
+            acts.appendChild(editBtn);
+          }
+          const expBtn = el('button', 'cv-btn cv-btn-xs', '导');
+          expBtn.type = 'button';
+          expBtn.title = '导出模板 JSON';
+          expBtn.addEventListener('click', makeExportHandler(t));
+          acts.appendChild(expBtn);
+
+          if (!t.builtin) {
+            const delBtn = el('button', 'cv-btn cv-btn-xs cv-btn-danger', '删');
+            delBtn.type = 'button';
+            delBtn.title = '删除自定义模板';
+            delBtn.addEventListener('click', () => {
+              if (!window.confirm(`确认删除自定义模板「${t.name}」吗？`)) return;
+              deleteCustomTemplate(t.id);
+              showToast(`已删除自定义模板「${t.name}」`, 'info', { logAction: '删除自定义模板' });
+              renderBodyOnly();
+            });
+            acts.appendChild(delBtn);
+          }
+
+          row.append(info, acts);
+          list.appendChild(row);
+        }
+        tplResultsSlot.appendChild(list);
+        return;
       }
-      r1.append(titleBox, acts);
 
-      const ruleBox = el('div', 'cv-muted', `总提示词：${t.promptRules || '（使用通用默认规范）'}`);
-      const fieldsBox = el('div', 'cv-muted', `语料②「${t.q2Label}」 · 语料③「${t.q3Label}」 · 末段分组「${t.wbExtraSection} / ${t.wbExtraKey}」`);
-      card.append(r1, ruleBox, fieldsBox);
-      body.appendChild(card);
-    }
+      for (const t of filteredTpls) {
+        const card = el('div', 'cv-card');
+        const isDef = store.defaultTemplate === t.id;
+        const cat = String(t.category || '').trim();
+        if (isDef) card.style.borderColor = '#4f46e5';
+
+        const r1 = el('div', 'cv-row');
+        r1.style.justifyContent = 'space-between';
+        const titleBox = el('div', 'cv-row');
+        titleBox.append(
+          el('span', 'cv-pill', t.builtin ? '内置' : '自定义'),
+          el('strong', '', t.name)
+        );
+        if (cat) titleBox.appendChild(el('span', 'cv-pill cv-pill-cat', cat));
+        if (isDef) titleBox.appendChild(el('span', 'cv-pill cv-pill-sync', '★ 当前默认'));
+
+        const acts = el('div', 'cv-row');
+        if (!isDef) {
+          const useBtn = el('button', 'cv-btn cv-btn-sm cv-btn-success', '设为默认');
+          useBtn.type = 'button';
+          useBtn.addEventListener('click', makeSetDefaultHandler(t));
+          acts.appendChild(useBtn);
+        }
+
+        const expOneBtn = el('button', 'cv-btn cv-btn-sm', '导出JSON');
+        expOneBtn.type = 'button';
+        expOneBtn.addEventListener('click', makeExportHandler(t));
+
+        if (t.builtin) {
+          const copyBtn = el('button', 'cv-btn cv-btn-sm cv-btn-info', '复制并自定义');
+          copyBtn.type = 'button';
+          copyBtn.addEventListener('click', () => openTemplateEditorModal({ ...t, id: '', builtin: false }, () => renderBodyOnly()));
+          acts.append(copyBtn, expOneBtn);
+        } else {
+          const editBtn = el('button', 'cv-btn cv-btn-sm cv-btn-info', '编辑提示词');
+          editBtn.type = 'button';
+          editBtn.addEventListener('click', () => openTemplateEditorModal(t, () => renderBodyOnly()));
+          const delBtn = el('button', 'cv-btn cv-btn-sm cv-btn-danger', '删除');
+          delBtn.type = 'button';
+          delBtn.addEventListener('click', () => {
+            if (!window.confirm(`确认删除自定义模板「${t.name}」吗？`)) return;
+            deleteCustomTemplate(t.id);
+            showToast(`已删除自定义模板「${t.name}」`, 'info', { logAction: '删除自定义模板' });
+            renderBodyOnly();
+          });
+          acts.append(editBtn, expOneBtn, delBtn);
+        }
+        r1.append(titleBox, acts);
+
+        const ruleBox = el('div', 'cv-muted', `总提示词：${t.promptRules || '（使用通用默认规范）'}`);
+        const fieldsBox = el('div', 'cv-muted', `语料②「${t.q2Label}」 · 语料③「${t.q3Label}」 · 末段分组「${t.wbExtraSection} / ${t.wbExtraKey}」`);
+        card.append(r1, ruleBox, fieldsBox);
+        tplResultsSlot.appendChild(card);
+      }
+    };
+
+    // Update ONLY tplResultsSlot so mobile search input never blurs!
+    tplSearchInp.addEventListener('input', () => {
+      tplSearchText = tplSearchInp.value.trim();
+      renderTemplateResultsOnly();
+    });
+
+    renderTemplateResultsOnly();
   };
 
   // --- HELPER MODAL: Pick Specific Chats under a Character Card ---
