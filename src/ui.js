@@ -681,10 +681,11 @@ export function openPortraitModal(record, onChanged) {
 // ========================
 // Review / Manual Edit / Diff & History Rollback Modal
 // ========================
-export function openEditorModal(initialData, { title = '', diffFrom = null, onSaved = null, isPendingDraft = false } = {}) {
+export function openEditorModal(initialData, { title = '', diffFrom = null, onSaved = null, onDismissed = null, isPendingDraft = false } = {}) {
   closeSubModal();
   const store = getStore();
   const isExisting = Boolean(initialData?.id && store.records?.[initialData.id]);
+  const prevName = isExisting ? String(store.records?.[initialData.id]?.name || '').trim() : '';
   const data = {
     id: initialData?.id || '',
     name: initialData?.name || '',
@@ -714,6 +715,7 @@ export function openEditorModal(initialData, { title = '', diffFrom = null, onSa
     if (isPendingDraft && data.name) {
       showToast(`「${data.name}」草稿已暂存，随时可点聊天徽章或主档案库顶部恢复编辑`, 'info');
     }
+    if (typeof onDismissed === 'function') onDismissed();
   };
   const closeBtn = el('button', 'cv-btn cv-btn-sm', '关闭');
   closeBtn.type = 'button';
@@ -834,6 +836,10 @@ export function openEditorModal(initialData, { title = '', diffFrom = null, onSa
         const { record, isUpdate } = upsertRecord(payload, { pushHistory: true });
         if (syncChk.checked && hasWorldbookWriteCapability()) {
           await syncRecordToChatWorldbook(record);
+          // If renamed an existing character, remove orphaned old worldbook entry without muting
+          if (prevName && prevName !== record.name) {
+            await unsyncRecordFromChatWorldbook(prevName, { mute: false }).catch(() => false);
+          }
         }
         closeSubModal();
         showToast(`已${isUpdate ? '更新' : '保存'}「${record.name}」${syncChk.checked ? '并同步至当前聊天绿灯世界书' : ''}`, 'success', {
@@ -861,7 +867,7 @@ export function openEditorModal(initialData, { title = '', diffFrom = null, onSa
 
   overlay.addEventListener('click', (ev) => {
     // Prevent accidental mobile tap outside from dismissing unsaved review drafts!
-    if (ev.target === overlay && !isPendingDraft) closeSubModal();
+    if (ev.target === overlay && !isPendingDraft) dismissEditor();
   });
   overlay.appendChild(modal);
   document.body.appendChild(overlay);
@@ -1162,7 +1168,7 @@ export function openVaultModal(initialTab = 'library') {
   const masterBadge = el('span', 'cv-badge-ver', '');
   const updateHeaderState = () => {
     const enabled = getStore().pluginEnabled !== false;
-    masterBadge.textContent = enabled ? 'v1.6.3 独立版' : 'v1.6.3 · 总开关已关';
+    masterBadge.textContent = enabled ? 'v1.6.4 独立版' : 'v1.6.4 · 总开关已关';
     masterBadge.style.background = enabled ? 'rgba(255, 255, 255, 0.2)' : 'rgba(244, 63, 94, 0.85)';
   };
   titleWrap.append(el('span', '', '万界角色档案库'), masterBadge);
@@ -1218,16 +1224,17 @@ export function openVaultModal(initialTab = 'library') {
     const works = Array.from(new Set(records.map((r) => r.work || '未分类'))).sort();
     const allTags = Array.from(new Set(records.flatMap((r) => r.tags || []))).sort();
 
-    const filtered = records.filter((r) => {
-      if (workFilter !== '__ALL__' && (r.work || '未分类') !== workFilter) return false;
-      if (tagFilter !== '__ALL__' && !(r.tags || []).includes(tagFilter)) return false;
-      if (onlySynced && !syncedNames.has(r.name)) return false;
-      if (searchText) {
-        const hay = `${r.name} ${r.work} ${(r.keys || []).join(' ')} ${(r.tags || []).join(' ')}`.toLowerCase();
-        if (!hay.includes(searchText.toLowerCase())) return false;
-      }
-      return true;
-    });
+    const getFiltered = () =>
+      records.filter((r) => {
+        if (workFilter !== '__ALL__' && (r.work || '未分类') !== workFilter) return false;
+        if (tagFilter !== '__ALL__' && !(r.tags || []).includes(tagFilter)) return false;
+        if (onlySynced && !syncedNames.has(r.name)) return false;
+        if (searchText) {
+          const hay = `${r.name} ${r.work} ${(r.keys || []).join(' ')} ${(r.tags || []).join(' ')}`.toLowerCase();
+          if (!hay.includes(searchText.toLowerCase())) return false;
+        }
+        return true;
+      });
 
     const toolbar = el('div', 'cv-card');
     const topRow = el('div', 'cv-row');
@@ -1237,28 +1244,16 @@ export function openVaultModal(initialTab = 'library') {
     searchInp.style.minWidth = '150px';
     searchInp.placeholder = '搜索角色名 / 作品 / 关键词 / 标签...';
     searchInp.value = searchText;
-    searchInp.addEventListener('input', () => {
-      searchText = searchInp.value.trim();
-      renderBodyOnly();
-    });
 
     const workSel = el('select', 'cv-select cv-select-inline');
     workSel.appendChild(new Option(`全部作品 (${works.length})`, '__ALL__'));
     for (const w of works) workSel.appendChild(new Option(w, w));
     workSel.value = workFilter;
-    workSel.addEventListener('change', () => {
-      workFilter = workSel.value;
-      renderBodyOnly();
-    });
 
     const tagSel = el('select', 'cv-select cv-select-inline');
     tagSel.appendChild(new Option(`全部标签 (${allTags.length})`, '__ALL__'));
     for (const t of allTags) tagSel.appendChild(new Option(t, t));
     tagSel.value = tagFilter;
-    tagSel.addEventListener('change', () => {
-      tagFilter = tagSel.value;
-      renderBodyOnly();
-    });
 
     topRow.append(searchInp, workSel, tagSel);
 
@@ -1268,25 +1263,22 @@ export function openVaultModal(initialTab = 'library') {
     const onlyChk = document.createElement('input');
     onlyChk.type = 'checkbox';
     onlyChk.checked = onlySynced;
-    onlyChk.addEventListener('change', () => {
-      onlySynced = onlyChk.checked;
-      renderBodyOnly();
-    });
     onlySyncedWrap.append(onlyChk, el('span', '', `仅看本聊已同步 (${syncedNames.size})`));
 
     const newBtn = el('button', 'cv-btn cv-btn-sm cv-btn-primary', '+ 手动建档');
     newBtn.type = 'button';
     newBtn.addEventListener('click', () => openEditorModal({}));
 
-    const batchSyncBtn = el('button', 'cv-btn cv-btn-sm cv-btn-success', `同步当前 ${filtered.length} 人到本聊`);
+    const batchSyncBtn = el('button', 'cv-btn cv-btn-sm cv-btn-success', '');
     batchSyncBtn.type = 'button';
-    batchSyncBtn.disabled = !filtered.length || !hasWorldbookWriteCapability();
     batchSyncBtn.addEventListener('click', async () => {
+      const curFiltered = getFiltered();
+      if (!curFiltered.length) return;
       batchSyncBtn.disabled = true;
       try {
-        await runWithStatus(`批量同步 ${filtered.length} 名角色到当前聊天世界书`, async () => {
+        await runWithStatus(`批量同步 ${curFiltered.length} 名角色到当前聊天世界书`, async () => {
           let ok = 0;
-          for (const r of filtered) {
+          for (const r of curFiltered) {
             await syncRecordToChatWorldbook(r);
             ok++;
           }
@@ -1325,24 +1317,25 @@ export function openVaultModal(initialTab = 'library') {
     subRow.append(onlySyncedWrap, viewToggleBtn, newBtn, batchSyncBtn, batchManageBtn);
     toolbar.append(topRow, subRow);
 
+    let selAllBtn = null;
+    let delBatchBtn = null;
     if (batchSelectMode) {
       const batchBar = el('div', 'cv-row');
       batchBar.style.cssText = 'padding-top:6px;border-top:1px dashed #fda4af;';
-      const selAllBtn = el('button', 'cv-btn cv-btn-sm', `全选当前 (${filtered.length})`);
+      selAllBtn = el('button', 'cv-btn cv-btn-sm', '');
       selAllBtn.type = 'button';
       selAllBtn.addEventListener('click', () => {
-        for (const r of filtered) selectedIds.add(r.id);
-        renderBodyOnly();
+        for (const r of getFiltered()) selectedIds.add(r.id);
+        renderLibraryResultsOnly();
       });
       const clearSelBtn = el('button', 'cv-btn cv-btn-sm', '取消全选');
       clearSelBtn.type = 'button';
       clearSelBtn.addEventListener('click', () => {
         selectedIds.clear();
-        renderBodyOnly();
+        renderLibraryResultsOnly();
       });
-      const delBatchBtn = el('button', 'cv-btn cv-btn-sm cv-btn-danger', `确认删除已选 ${selectedIds.size} 人（含世界书条目）`);
+      delBatchBtn = el('button', 'cv-btn cv-btn-sm cv-btn-danger', '');
       delBatchBtn.type = 'button';
-      delBatchBtn.disabled = selectedIds.size === 0;
       delBatchBtn.addEventListener('click', async () => {
         const targets = records.filter((r) => selectedIds.has(r.id));
         if (!targets.length) return;
@@ -1365,141 +1358,263 @@ export function openVaultModal(initialTab = 'library') {
 
     body.appendChild(toolbar);
 
-    // Pending unsaved drafts banner (so accidental modal close / lag NEVER loses a draft!)
-    const pendingList = listPendingDrafts();
-    if (pendingList.length > 0) {
-      const pCard = el('div', 'cv-card');
-      pCard.style.cssText = 'background:#fffbeb;border-color:#f59e0b;';
-      const pHead = el('div', 'cv-row');
-      pHead.style.justifyContent = 'space-between';
-      const pTitle = el('div', '', `⏳ 待验收角色草稿 (${pendingList.length} 份) — 误关弹窗可随时恢复编辑或一键入库`);
-      pTitle.style.cssText = 'font-size:12.5px;font-weight:700;color:#b45309;';
-      const pHeadActs = el('div', 'cv-row');
-      const saveAllDraftBtn = el('button', 'cv-btn cv-btn-sm cv-btn-success', '全部一键入库');
-      saveAllDraftBtn.type = 'button';
-      saveAllDraftBtn.addEventListener('click', async () => {
-        await runWithStatus(`一键入库 ${pendingList.length} 份待验收草稿`, async () => {
-          let ok = 0;
-          const needPic = [];
-          const storeCfg = getStore();
-          for (const item of pendingList) {
-            const ex = findRecordByName(item.draft.name);
-            const { record } = upsertRecord({ ...item.draft, id: ex?.id }, { pushHistory: true });
-            if (hasWorldbookWriteCapability()) {
-              await syncRecordToChatWorldbook(record).catch(() => {});
-            }
-            if (storeCfg.autoFetchPortrait && !record.portraitMeta) needPic.push(record);
-            ok++;
-          }
-          clearAllPendingDrafts();
-          refreshBadgesSavedState((nm) => Boolean(findRecordByName(nm)) && !findPendingDraftByName(nm));
-          showToast(
-            `已一键入库 ${ok} 份角色草稿并同步当前聊天世界书${needPic.length ? '（后台自动抓立绘中）' : ''}`,
-            'success',
-            { logAction: '待验收草稿一键入库' }
-          );
-          renderAll();
-          if (needPic.length) {
-            (async () => {
-              let picOk = 0;
-              for (const r of needPic) {
-                if (await tryAutoFetchPortraitForRecord(r)) picOk++;
-              }
-              if (picOk > 0) {
-                showToast(`已自动为 ${picOk} 名新入库角色抓取并压缩立绘`, 'info');
-                if (activeRefresh) activeRefresh();
-              }
-            })();
-          }
-        });
-      });
-      const clrAllDraftBtn = el('button', 'cv-btn cv-btn-sm', '清空待验收');
-      clrAllDraftBtn.type = 'button';
-      clrAllDraftBtn.addEventListener('click', () => {
-        clearAllPendingDrafts();
-        refreshBadgesSavedState((nm) => Boolean(findRecordByName(nm)) && !findPendingDraftByName(nm));
-        renderBodyOnly();
-      });
-      pHeadActs.append(saveAllDraftBtn, clrAllDraftBtn);
-      pHead.append(pTitle, pHeadActs);
-      pCard.appendChild(pHead);
+    const resultsSlot = el('div', '');
+    resultsSlot.style.cssText = 'display:flex;flex-direction:column;gap:10px;';
+    body.appendChild(resultsSlot);
 
-      for (const item of pendingList) {
-        const row = el('div', 'cv-row');
-        row.style.cssText = 'justify-content:space-between;padding-top:4px;border-top:1px dashed #fde68a;';
-        const lbl = el(
-          'span',
-          '',
-          `${item.mode === 'update' ? '↻ [更新] ' : '✦ [新档] '}${item.draft.name}${item.draft.work ? ` · ${item.draft.work}` : ''}`
-        );
-        lbl.style.cssText = 'font-size:12px;font-weight:600;color:#92400e;';
-        const rBtns = el('div', 'cv-row');
-        const editD = el('button', 'cv-btn cv-btn-sm cv-btn-primary', '恢复编辑');
-        editD.type = 'button';
-        editD.addEventListener('click', () => {
-          const ex = findRecordByName(item.draft.name);
-          openEditorModal(
-            { ...item.draft, id: ex?.id || '', history: ex?.history || [] },
-            {
-              title: ex ? `恢复编辑角色更新 · ${item.draft.name}` : `恢复编辑新角色草稿 · ${item.draft.name}`,
-              diffFrom: ex || null,
-              isPendingDraft: true
+    const renderLibraryResultsOnly = () => {
+      const filtered = getFiltered();
+      batchSyncBtn.textContent = `同步当前 ${filtered.length} 人到本聊`;
+      batchSyncBtn.disabled = !filtered.length || !hasWorldbookWriteCapability();
+      if (selAllBtn) selAllBtn.textContent = `全选当前 (${filtered.length})`;
+      if (delBatchBtn) {
+        delBatchBtn.textContent = `确认删除已选 ${selectedIds.size} 人（含世界书条目）`;
+        delBatchBtn.disabled = selectedIds.size === 0;
+      }
+
+      resultsSlot.textContent = '';
+
+      // Pending unsaved drafts banner (so accidental modal close / lag NEVER loses a draft!)
+      const pendingList = listPendingDrafts();
+      if (pendingList.length > 0) {
+        const pCard = el('div', 'cv-card');
+        pCard.style.cssText = 'background:#fffbeb;border-color:#f59e0b;';
+        const pHead = el('div', 'cv-row');
+        pHead.style.justifyContent = 'space-between';
+        const pTitle = el('div', '', `⏳ 待验收角色草稿 (${pendingList.length} 份) — 误关弹窗可随时恢复编辑或一键入库`);
+        pTitle.style.cssText = 'font-size:12.5px;font-weight:700;color:#b45309;';
+        const pHeadActs = el('div', 'cv-row');
+        const saveAllDraftBtn = el('button', 'cv-btn cv-btn-sm cv-btn-success', '全部一键入库');
+        saveAllDraftBtn.type = 'button';
+        saveAllDraftBtn.addEventListener('click', async () => {
+          await runWithStatus(`一键入库 ${pendingList.length} 份待验收草稿`, async () => {
+            let ok = 0;
+            const needPic = [];
+            const storeCfg = getStore();
+            for (const item of pendingList) {
+              const ex = findRecordByName(item.draft.name);
+              const { record } = upsertRecord({ ...item.draft, id: ex?.id }, { pushHistory: true });
+              if (hasWorldbookWriteCapability()) {
+                await syncRecordToChatWorldbook(record).catch(() => {});
+              }
+              if (storeCfg.autoFetchPortrait && !record.portraitMeta) needPic.push(record);
+              ok++;
             }
-          );
-        });
-        const impD = el('button', 'cv-btn cv-btn-sm cv-btn-success', '直接入库');
-        impD.type = 'button';
-        impD.addEventListener('click', async () => {
-          await runWithStatus(`入库草稿「${item.draft.name}」`, async () => {
-            const ex = findRecordByName(item.draft.name);
-            const { record } = upsertRecord({ ...item.draft, id: ex?.id }, { pushHistory: true });
-            if (hasWorldbookWriteCapability()) {
-              await syncRecordToChatWorldbook(record).catch(() => {});
-            }
-            removePendingDraftByName(record.name);
+            clearAllPendingDrafts();
             refreshBadgesSavedState((nm) => Boolean(findRecordByName(nm)) && !findPendingDraftByName(nm));
-            const shouldPic = getStore().autoFetchPortrait && !record.portraitMeta;
-            showToast(`已入库「${record.name}」${shouldPic ? '（正在自动抓取立绘）' : ''}`, 'success', { logAction: '草稿直接入库' });
+            showToast(
+              `已一键入库 ${ok} 份角色草稿并同步当前聊天世界书${needPic.length ? '（后台自动抓立绘中）' : ''}`,
+              'success',
+              { logAction: '待验收草稿一键入库' }
+            );
             renderAll();
-            if (shouldPic) {
-              tryAutoFetchPortraitForRecord(record).then((ok) => {
-                if (ok) {
-                  showToast(`已为「${record.name}」自动抓取并压缩立绘`, 'info');
+            if (needPic.length) {
+              (async () => {
+                let picOk = 0;
+                for (const r of needPic) {
+                  if (await tryAutoFetchPortraitForRecord(r)) picOk++;
+                }
+                if (picOk > 0) {
+                  showToast(`已自动为 ${picOk} 名新入库角色抓取并压缩立绘`, 'info');
                   if (activeRefresh) activeRefresh();
                 }
-              });
+              })();
             }
           });
         });
-        const ignD = el('button', 'cv-btn cv-btn-sm', '忽略');
-        ignD.type = 'button';
-        ignD.addEventListener('click', () => {
-          removePendingDraftByName(item.draft.name);
+        const clrAllDraftBtn = el('button', 'cv-btn cv-btn-sm', '清空待验收');
+        clrAllDraftBtn.type = 'button';
+        clrAllDraftBtn.addEventListener('click', () => {
+          clearAllPendingDrafts();
           refreshBadgesSavedState((nm) => Boolean(findRecordByName(nm)) && !findPendingDraftByName(nm));
-          renderBodyOnly();
+          renderLibraryResultsOnly();
         });
-        rBtns.append(editD, impD, ignD);
-        row.append(lbl, rBtns);
-        pCard.appendChild(row);
+        pHeadActs.append(saveAllDraftBtn, clrAllDraftBtn);
+        pHead.append(pTitle, pHeadActs);
+        pCard.appendChild(pHead);
+
+        for (const item of pendingList) {
+          const row = el('div', 'cv-row');
+          row.style.cssText = 'justify-content:space-between;padding-top:4px;border-top:1px dashed #fde68a;';
+          const lbl = el(
+            'span',
+            '',
+            `${item.mode === 'update' ? '↻ [更新] ' : '✦ [新档] '}${item.draft.name}${item.draft.work ? ` · ${item.draft.work}` : ''}`
+          );
+          lbl.style.cssText = 'font-size:12px;font-weight:600;color:#92400e;';
+          const rBtns = el('div', 'cv-row');
+          const editD = el('button', 'cv-btn cv-btn-sm cv-btn-primary', '恢复编辑');
+          editD.type = 'button';
+          editD.addEventListener('click', () => {
+            const ex = findRecordByName(item.draft.name);
+            openEditorModal(
+              { ...item.draft, id: ex?.id || '', history: ex?.history || [] },
+              {
+                title: ex ? `恢复编辑角色更新 · ${item.draft.name}` : `恢复编辑新角色草稿 · ${item.draft.name}`,
+                diffFrom: ex || null,
+                isPendingDraft: true
+              }
+            );
+          });
+          const impD = el('button', 'cv-btn cv-btn-sm cv-btn-success', '直接入库');
+          impD.type = 'button';
+          impD.addEventListener('click', async () => {
+            await runWithStatus(`入库草稿「${item.draft.name}」`, async () => {
+              const ex = findRecordByName(item.draft.name);
+              const { record } = upsertRecord({ ...item.draft, id: ex?.id }, { pushHistory: true });
+              if (hasWorldbookWriteCapability()) {
+                await syncRecordToChatWorldbook(record).catch(() => {});
+              }
+              removePendingDraftByName(record.name);
+              refreshBadgesSavedState((nm) => Boolean(findRecordByName(nm)) && !findPendingDraftByName(nm));
+              const shouldPic = getStore().autoFetchPortrait && !record.portraitMeta;
+              showToast(`已入库「${record.name}」${shouldPic ? '（正在自动抓取立绘）' : ''}`, 'success', { logAction: '草稿直接入库' });
+              renderAll();
+              if (shouldPic) {
+                tryAutoFetchPortraitForRecord(record).then((ok) => {
+                  if (ok) {
+                    showToast(`已为「${record.name}」自动抓取并压缩立绘`, 'info');
+                    if (activeRefresh) activeRefresh();
+                  }
+                });
+              }
+            });
+          });
+          const ignD = el('button', 'cv-btn cv-btn-sm', '忽略');
+          ignD.type = 'button';
+          ignD.addEventListener('click', () => {
+            removePendingDraftByName(item.draft.name);
+            refreshBadgesSavedState((nm) => Boolean(findRecordByName(nm)) && !findPendingDraftByName(nm));
+            renderLibraryResultsOnly();
+          });
+          rBtns.append(editD, impD, ignD);
+          row.append(lbl, rBtns);
+          pCard.appendChild(row);
+        }
+        resultsSlot.appendChild(pCard);
       }
-      body.appendChild(pCard);
-    }
 
-    if (!filtered.length) {
-      const empty = el('div', 'cv-card');
-      empty.appendChild(el('div', 'cv-muted', records.length ? '当前筛选条件下没有匹配的角色档案。' : '主档案库还是空的，去「扫描与建档」一键扫描聊天或点「+ 手动建档」添加第一位角色吧！'));
-      body.appendChild(empty);
-      return;
-    }
+      if (!filtered.length) {
+        const empty = el('div', 'cv-card');
+        empty.appendChild(el('div', 'cv-muted', records.length ? '当前筛选条件下没有匹配的角色档案。' : '主档案库还是空的，去「扫描与建档」一键扫描聊天或点「+ 手动建档」添加第一位角色吧！'));
+        resultsSlot.appendChild(empty);
+        return;
+      }
 
-    const curChatIdForMute = getSTContext()?.chatId || '';
-    const grid = el('div', isCompact ? 'cv-compact-list' : 'cv-grid');
-    for (const rec of filtered) {
-      const isSynced = syncedNames.has(rec.name);
-      const isMutedHere = !isSynced && isCharacterMutedInChat(curChatIdForMute, rec.name);
+      const curChatIdForMute = getSTContext()?.chatId || '';
+      const grid = el('div', isCompact ? 'cv-compact-list' : 'cv-grid');
+      for (const rec of filtered) {
+        const isSynced = syncedNames.has(rec.name);
+        const isMutedHere = !isSynced && isCharacterMutedInChat(curChatIdForMute, rec.name);
 
-      if (isCompact) {
-        const row = el('div', 'cv-compact-row');
+        if (isCompact) {
+          const row = el('div', 'cv-compact-row');
+          if (batchSelectMode) {
+            const chk = document.createElement('input');
+            chk.type = 'checkbox';
+            chk.className = 'cv-char-check';
+            chk.checked = selectedIds.has(rec.id);
+            chk.addEventListener('change', () => {
+              if (chk.checked) selectedIds.add(rec.id);
+              else selectedIds.delete(rec.id);
+              renderLibraryResultsOnly();
+            });
+            row.appendChild(chk);
+          }
+
+          const miniAv = el('div', 'cv-mini-avatar', rec.name.slice(0, 1));
+          miniAv.title = '点击大图鉴赏（看原图）或设置立绘';
+          let thumbSrc = '';
+          let originSrc = '';
+          miniAv.addEventListener('click', () => {
+            if (originSrc || thumbSrc) {
+              openPortraitLightbox({
+                src: originSrc || thumbSrc,
+                fallbackSrc: thumbSrc,
+                caption: `${rec.name}${rec.work ? ` · ${rec.work}` : ''}`,
+                actionLabel: '更换 / 重搜立绘',
+                onAction: () => openPortraitModal(rec, () => renderAll())
+              });
+            } else {
+              openPortraitModal(rec, () => renderAll());
+            }
+          });
+          const isUrlMode = rec.portraitMeta?.mode === 'url' && Boolean(rec.portraitMeta?.url);
+          (isUrlMode ? Promise.resolve(null) : getPortrait(rec.id)).then((p) => {
+            const u = p?.dataUrl || (isUrlMode ? rec.portraitMeta.url : '');
+            if (!u) return;
+            thumbSrc = u;
+            originSrc = rec.portraitMeta?.originUrl || u;
+            miniAv.textContent = '';
+            const im = document.createElement('img');
+            if (isUrlMode) im.referrerPolicy = 'no-referrer';
+            im.src = u;
+            im.alt = rec.name;
+            miniAv.appendChild(im);
+          });
+
+          const info = el('div', 'cv-compact-info');
+          const nameSpan = el('span', 'cv-compact-name', rec.name);
+          info.appendChild(nameSpan);
+          if (rec.work) info.appendChild(el('span', 'cv-pill', rec.work));
+          if (isSynced) info.appendChild(el('span', 'cv-pill cv-pill-sync', '已同步'));
+          else if (isMutedHere) info.appendChild(el('span', 'cv-pill', '本聊已排除'));
+
+          const cActs = el('div', 'cv-compact-acts');
+          const syncBtn = el('button', `cv-btn cv-btn-xs ${isSynced ? 'cv-btn-warn' : 'cv-btn-success'}`, isSynced ? '移出' : '同步');
+          syncBtn.type = 'button';
+          syncBtn.disabled = !hasWorldbookWriteCapability();
+          syncBtn.addEventListener('click', async () => {
+            syncBtn.disabled = true;
+            try {
+              await runWithStatus(`${isSynced ? '移出' : '同步'}「${rec.name}」`, async () => {
+                if (isSynced) {
+                  await unsyncRecordFromChatWorldbook(rec.name);
+                  showToast(`已将「${rec.name}」移出当前聊天世界书`, 'info', { logAction: '移出聊天世界书' });
+                } else {
+                  await syncRecordToChatWorldbook(rec);
+                  showToast(`已将「${rec.name}」同步为当前聊天绿灯条目`, 'success', { logAction: '同步聊天世界书' });
+                }
+                renderAll();
+              });
+            } catch (_) {
+              syncBtn.disabled = false;
+            }
+          });
+          const updBtn = el('button', 'cv-btn cv-btn-xs cv-btn-info', '更新');
+          updBtn.type = 'button';
+          updBtn.addEventListener('click', () => openAiUpdateOptionsModal(rec));
+          const picBtn = el('button', 'cv-btn cv-btn-xs', '图');
+          picBtn.type = 'button';
+          picBtn.title = '立绘管理';
+          picBtn.addEventListener('click', () => openPortraitModal(rec, () => renderAll()));
+          const edBtn = el('button', 'cv-btn cv-btn-xs', '编');
+          edBtn.type = 'button';
+          edBtn.title = '编辑档案';
+          edBtn.addEventListener('click', () => openEditorModal(rec));
+          const dlBtn = el('button', 'cv-btn cv-btn-xs cv-btn-danger', '删');
+          dlBtn.type = 'button';
+          dlBtn.addEventListener('click', async () => {
+            if (!window.confirm(`确认删除「${rec.name}」并同步清除其本地立绘和当前聊天世界书对应条目吗？`)) return;
+            await runWithStatus(`删除角色「${rec.name}」`, async () => {
+              await deleteRecord(rec.id);
+              const removedWb = await unsyncRecordFromChatWorldbook(rec.name, { mute: false }).catch(() => false);
+              showToast(`已删除「${rec.name}」${removedWb ? '并同步删除聊天世界书对应条目' : ''}`, 'info', {
+                logAction: '删除角色档案'
+              });
+              renderAll();
+            });
+          });
+
+          cActs.append(syncBtn, updBtn, picBtn, edBtn, dlBtn);
+          row.append(miniAv, info, cActs);
+          grid.appendChild(row);
+          continue;
+        }
+
+        const card = el('div', 'cv-char-card');
+        const top = el('div', 'cv-char-top');
+
         if (batchSelectMode) {
           const chk = document.createElement('input');
           chk.type = 'checkbox';
@@ -1508,20 +1623,20 @@ export function openVaultModal(initialTab = 'library') {
           chk.addEventListener('change', () => {
             if (chk.checked) selectedIds.add(rec.id);
             else selectedIds.delete(rec.id);
-            renderBodyOnly();
+            renderLibraryResultsOnly();
           });
-          row.appendChild(chk);
+          top.appendChild(chk);
         }
 
-        const miniAv = el('div', 'cv-mini-avatar', rec.name.slice(0, 1));
-        miniAv.title = '点击大图鉴赏（看原图）或设置立绘';
-        let thumbSrc = '';
-        let originSrc = '';
-        miniAv.addEventListener('click', () => {
-          if (originSrc || thumbSrc) {
+        const avatarBox = el('div', 'cv-avatar-box', rec.name.slice(0, 2));
+        avatarBox.title = '点击大图鉴赏（看原图）或设置立绘';
+        let avatarThumbSrc = '';
+        let avatarOriginSrc = '';
+        avatarBox.addEventListener('click', () => {
+          if (avatarOriginSrc || avatarThumbSrc) {
             openPortraitLightbox({
-              src: originSrc || thumbSrc,
-              fallbackSrc: thumbSrc,
+              src: avatarOriginSrc || avatarThumbSrc,
+              fallbackSrc: avatarThumbSrc,
               caption: `${rec.name}${rec.work ? ` · ${rec.work}` : ''}`,
               actionLabel: '更换 / 重搜立绘',
               onAction: () => openPortraitModal(rec, () => renderAll())
@@ -1530,29 +1645,51 @@ export function openVaultModal(initialTab = 'library') {
             openPortraitModal(rec, () => renderAll());
           }
         });
+
         const isUrlMode = rec.portraitMeta?.mode === 'url' && Boolean(rec.portraitMeta?.url);
         (isUrlMode ? Promise.resolve(null) : getPortrait(rec.id)).then((p) => {
-          const u = p?.dataUrl || (isUrlMode ? rec.portraitMeta.url : '');
-          if (!u) return;
-          thumbSrc = u;
-          originSrc = rec.portraitMeta?.originUrl || u;
-          miniAv.textContent = '';
-          const im = document.createElement('img');
-          if (isUrlMode) im.referrerPolicy = 'no-referrer';
-          im.src = u;
-          im.alt = rec.name;
-          miniAv.appendChild(im);
+          if (p?.dataUrl) {
+            avatarThumbSrc = p.dataUrl;
+            avatarOriginSrc = rec.portraitMeta?.originUrl || p.dataUrl;
+            avatarBox.textContent = '';
+            const im = document.createElement('img');
+            im.src = p.dataUrl;
+            im.alt = rec.name;
+            avatarBox.appendChild(im);
+          } else if (rec.portraitMeta?.mode === 'url' && rec.portraitMeta.url) {
+            avatarThumbSrc = rec.portraitMeta.url;
+            avatarOriginSrc = rec.portraitMeta.originUrl || rec.portraitMeta.url;
+            avatarBox.textContent = '';
+            const im = document.createElement('img');
+            im.referrerPolicy = 'no-referrer';
+            im.src = rec.portraitMeta.url;
+            im.alt = rec.name;
+            avatarBox.appendChild(im);
+          }
         });
 
-        const info = el('div', 'cv-compact-info');
-        const nameSpan = el('span', 'cv-compact-name', rec.name);
-        info.appendChild(nameSpan);
-        if (rec.work) info.appendChild(el('span', 'cv-pill', rec.work));
-        if (isSynced) info.appendChild(el('span', 'cv-pill cv-pill-sync', '已同步'));
-        else if (isMutedHere) info.appendChild(el('span', 'cv-pill', '本聊已排除'));
+        const meta = el('div', 'cv-char-meta');
+        meta.appendChild(el('div', 'cv-char-name', rec.name));
 
-        const cActs = el('div', 'cv-compact-acts');
-        const syncBtn = el('button', `cv-btn cv-btn-xs ${isSynced ? 'cv-btn-warn' : 'cv-btn-success'}`, isSynced ? '移出' : '同步');
+        const pills = el('div', 'cv-row');
+        pills.style.gap = '4px';
+        if (rec.work) pills.appendChild(el('span', 'cv-pill', rec.work));
+        if (syncedNames.has(rec.name)) pills.appendChild(el('span', 'cv-pill cv-pill-sync', '本聊已启用'));
+        else if (isMutedHere) pills.appendChild(el('span', 'cv-pill', '本聊已排除'));
+        for (const tg of (rec.tags || []).slice(0, 3)) pills.appendChild(el('span', 'cv-pill', tg));
+        meta.appendChild(pills);
+
+        const preview = el('div', 'cv-muted', rec.q1 ? `“${rec.q1}”` : (rec.persona || '暂无性格摘要'));
+        preview.style.cssText = 'display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;';
+        meta.appendChild(preview);
+
+        top.append(avatarBox, meta);
+        card.appendChild(top);
+
+        const acts = el('div', 'cv-row');
+        acts.style.gap = '5px';
+
+        const syncBtn = el('button', `cv-btn cv-btn-sm ${isSynced ? 'cv-btn-warn' : 'cv-btn-success'}`, isSynced ? '移出本聊' : '同步本聊');
         syncBtn.type = 'button';
         syncBtn.disabled = !hasWorldbookWriteCapability();
         syncBtn.addEventListener('click', async () => {
@@ -1561,7 +1698,7 @@ export function openVaultModal(initialTab = 'library') {
             await runWithStatus(`${isSynced ? '移出' : '同步'}「${rec.name}」`, async () => {
               if (isSynced) {
                 await unsyncRecordFromChatWorldbook(rec.name);
-                showToast(`已将「${rec.name}」移出当前聊天世界书`, 'info', { logAction: '移出聊天世界书' });
+                showToast(`已将「${rec.name}」移出当前聊天世界书（主库保留）`, 'info', { logAction: '移出聊天世界书' });
               } else {
                 await syncRecordToChatWorldbook(rec);
                 showToast(`已将「${rec.name}」同步为当前聊天绿灯条目`, 'success', { logAction: '同步聊天世界书' });
@@ -1572,24 +1709,26 @@ export function openVaultModal(initialTab = 'library') {
             syncBtn.disabled = false;
           }
         });
-        const updBtn = el('button', 'cv-btn cv-btn-xs cv-btn-info', '更新');
-        updBtn.type = 'button';
-        updBtn.addEventListener('click', () => openAiUpdateOptionsModal(rec));
-        const picBtn = el('button', 'cv-btn cv-btn-xs', '图');
+
+        const aiUpdBtn = el('button', 'cv-btn cv-btn-sm cv-btn-info', 'AI更新');
+        aiUpdBtn.type = 'button';
+        aiUpdBtn.addEventListener('click', () => openAiUpdateOptionsModal(rec));
+
+        const picBtn = el('button', 'cv-btn cv-btn-sm', '立绘');
         picBtn.type = 'button';
-        picBtn.title = '立绘管理';
         picBtn.addEventListener('click', () => openPortraitModal(rec, () => renderAll()));
-        const edBtn = el('button', 'cv-btn cv-btn-xs', '编');
-        edBtn.type = 'button';
-        edBtn.title = '编辑档案';
-        edBtn.addEventListener('click', () => openEditorModal(rec));
-        const dlBtn = el('button', 'cv-btn cv-btn-xs cv-btn-danger', '删');
-        dlBtn.type = 'button';
-        dlBtn.addEventListener('click', async () => {
+
+        const editBtn = el('button', 'cv-btn cv-btn-sm', '编辑');
+        editBtn.type = 'button';
+        editBtn.addEventListener('click', () => openEditorModal(rec));
+
+        const delBtn = el('button', 'cv-btn cv-btn-sm cv-btn-danger', '删');
+        delBtn.type = 'button';
+        delBtn.addEventListener('click', async () => {
           if (!window.confirm(`确认删除「${rec.name}」并同步清除其本地立绘和当前聊天世界书对应条目吗？`)) return;
           await runWithStatus(`删除角色「${rec.name}」`, async () => {
             await deleteRecord(rec.id);
-            const removedWb = await unsyncRecordFromChatWorldbook(rec.name).catch(() => false);
+            const removedWb = await unsyncRecordFromChatWorldbook(rec.name, { mute: false }).catch(() => false);
             showToast(`已删除「${rec.name}」${removedWb ? '并同步删除聊天世界书对应条目' : ''}`, 'info', {
               logAction: '删除角色档案'
             });
@@ -1597,141 +1736,32 @@ export function openVaultModal(initialTab = 'library') {
           });
         });
 
-        cActs.append(syncBtn, updBtn, picBtn, edBtn, dlBtn);
-        row.append(miniAv, info, cActs);
-        grid.appendChild(row);
-        continue;
+        acts.append(syncBtn, aiUpdBtn, picBtn, editBtn, delBtn);
+        card.appendChild(acts);
+        grid.appendChild(card);
       }
+      resultsSlot.appendChild(grid);
+    };
 
-      const card = el('div', 'cv-char-card');
-      const top = el('div', 'cv-char-top');
+    // Update ONLY resultsSlot so searchInp never loses focus or collapses mobile keyboard!
+    searchInp.addEventListener('input', () => {
+      searchText = searchInp.value.trim();
+      renderLibraryResultsOnly();
+    });
+    workSel.addEventListener('change', () => {
+      workFilter = workSel.value;
+      renderLibraryResultsOnly();
+    });
+    tagSel.addEventListener('change', () => {
+      tagFilter = tagSel.value;
+      renderLibraryResultsOnly();
+    });
+    onlyChk.addEventListener('change', () => {
+      onlySynced = onlyChk.checked;
+      renderLibraryResultsOnly();
+    });
 
-      if (batchSelectMode) {
-        const chk = document.createElement('input');
-        chk.type = 'checkbox';
-        chk.className = 'cv-char-check';
-        chk.checked = selectedIds.has(rec.id);
-        chk.addEventListener('change', () => {
-          if (chk.checked) selectedIds.add(rec.id);
-          else selectedIds.delete(rec.id);
-          renderBodyOnly();
-        });
-        top.appendChild(chk);
-      }
-
-      const avatarBox = el('div', 'cv-avatar-box', rec.name.slice(0, 2));
-      avatarBox.title = '点击大图鉴赏（看原图）或设置立绘';
-      let avatarThumbSrc = '';
-      let avatarOriginSrc = '';
-      avatarBox.addEventListener('click', () => {
-        if (avatarOriginSrc || avatarThumbSrc) {
-          openPortraitLightbox({
-            src: avatarOriginSrc || avatarThumbSrc,
-            fallbackSrc: avatarThumbSrc,
-            caption: `${rec.name}${rec.work ? ` · ${rec.work}` : ''}`,
-            actionLabel: '更换 / 重搜立绘',
-            onAction: () => openPortraitModal(rec, () => renderAll())
-          });
-        } else {
-          openPortraitModal(rec, () => renderAll());
-        }
-      });
-
-      const isUrlMode = rec.portraitMeta?.mode === 'url' && Boolean(rec.portraitMeta?.url);
-      (isUrlMode ? Promise.resolve(null) : getPortrait(rec.id)).then((p) => {
-        if (p?.dataUrl) {
-          avatarThumbSrc = p.dataUrl;
-          avatarOriginSrc = rec.portraitMeta?.originUrl || p.dataUrl;
-          avatarBox.textContent = '';
-          const im = document.createElement('img');
-          im.src = p.dataUrl;
-          im.alt = rec.name;
-          avatarBox.appendChild(im);
-        } else if (rec.portraitMeta?.mode === 'url' && rec.portraitMeta.url) {
-          avatarThumbSrc = rec.portraitMeta.url;
-          avatarOriginSrc = rec.portraitMeta.originUrl || rec.portraitMeta.url;
-          avatarBox.textContent = '';
-          const im = document.createElement('img');
-          im.referrerPolicy = 'no-referrer';
-          im.src = rec.portraitMeta.url;
-          im.alt = rec.name;
-          avatarBox.appendChild(im);
-        }
-      });
-
-      const meta = el('div', 'cv-char-meta');
-      meta.appendChild(el('div', 'cv-char-name', rec.name));
-
-      const pills = el('div', 'cv-row');
-      pills.style.gap = '4px';
-      if (rec.work) pills.appendChild(el('span', 'cv-pill', rec.work));
-      if (syncedNames.has(rec.name)) pills.appendChild(el('span', 'cv-pill cv-pill-sync', '本聊已启用'));
-      else if (isMutedHere) pills.appendChild(el('span', 'cv-pill', '本聊已排除'));
-      for (const tg of (rec.tags || []).slice(0, 3)) pills.appendChild(el('span', 'cv-pill', tg));
-      meta.appendChild(pills);
-
-      const preview = el('div', 'cv-muted', rec.q1 ? `“${rec.q1}”` : (rec.persona || '暂无性格摘要'));
-      preview.style.cssText = 'display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden;';
-      meta.appendChild(preview);
-
-      top.append(avatarBox, meta);
-      card.appendChild(top);
-
-      const acts = el('div', 'cv-row');
-      acts.style.gap = '5px';
-
-      const syncBtn = el('button', `cv-btn cv-btn-sm ${isSynced ? 'cv-btn-warn' : 'cv-btn-success'}`, isSynced ? '移出本聊' : '同步本聊');
-      syncBtn.type = 'button';
-      syncBtn.disabled = !hasWorldbookWriteCapability();
-      syncBtn.addEventListener('click', async () => {
-        syncBtn.disabled = true;
-        try {
-          await runWithStatus(`${isSynced ? '移出' : '同步'}「${rec.name}」`, async () => {
-            if (isSynced) {
-              await unsyncRecordFromChatWorldbook(rec.name);
-              showToast(`已将「${rec.name}」移出当前聊天世界书（主库保留）`, 'info', { logAction: '移出聊天世界书' });
-            } else {
-              await syncRecordToChatWorldbook(rec);
-              showToast(`已将「${rec.name}」同步为当前聊天绿灯条目`, 'success', { logAction: '同步聊天世界书' });
-            }
-            renderAll();
-          });
-        } catch (_) {
-          syncBtn.disabled = false;
-        }
-      });
-
-      const aiUpdBtn = el('button', 'cv-btn cv-btn-sm cv-btn-info', 'AI更新');
-      aiUpdBtn.type = 'button';
-      aiUpdBtn.addEventListener('click', () => openAiUpdateOptionsModal(rec));
-
-      const picBtn = el('button', 'cv-btn cv-btn-sm', '立绘');
-      picBtn.type = 'button';
-      picBtn.addEventListener('click', () => openPortraitModal(rec, () => renderAll()));
-
-      const editBtn = el('button', 'cv-btn cv-btn-sm', '编辑');
-      editBtn.type = 'button';
-      editBtn.addEventListener('click', () => openEditorModal(rec));
-
-      const delBtn = el('button', 'cv-btn cv-btn-sm cv-btn-danger', '删');
-      delBtn.type = 'button';
-      delBtn.addEventListener('click', async () => {
-        if (!window.confirm(`确认删除「${rec.name}」并同步清除其本地立绘和当前聊天世界书对应条目吗？`)) return;
-        await runWithStatus(`删除角色「${rec.name}」`, async () => {
-          await deleteRecord(rec.id);
-          const removedWb = await unsyncRecordFromChatWorldbook(rec.name).catch(() => false);
-          showToast(`已删除「${rec.name}」${removedWb ? '并同步删除聊天世界书对应条目' : ''}`, 'info', {
-            logAction: '删除角色档案'
-          });
-          renderAll();
-        });
-      });
-
-      acts.append(syncBtn, aiUpdBtn, picBtn, editBtn, delBtn);
-      card.appendChild(acts);
-      grid.appendChild(card);
-    }
-    body.appendChild(grid);
+    renderLibraryResultsOnly();
   };
 
   // --- TAB 2: HIGH-FLOOR CHUNKED SCAN & BATCH BUILD ---
@@ -2726,10 +2756,8 @@ export function openVaultModal(initialTab = 'library') {
         bBtn.type = 'button';
         bBtn.addEventListener('click', () => {
           const nowBound = toggleChatBinding(it.chatId, ch.avatar, ch.name);
-          if (isCur) {
-            evaluateBindingForCurrentChat({ isNewChat: false });
-            notifyPluginStateChanged();
-          }
+          if (isCur) evaluateBindingForCurrentChat({ isNewChat: false });
+          notifyPluginStateChanged();
           showToast(nowBound ? `已绑定指定聊天「${it.chatId}」` : `已解绑聊天「${it.chatId}」`, 'info', { logAction: '切换特定聊天绑定' });
           renderChatList(items);
           renderAll();
@@ -2926,34 +2954,33 @@ export function openVaultModal(initialTab = 'library') {
     cSearch.style.flex = '1';
     cSearch.placeholder = `搜索酒馆角色卡（共 ${allChars.length} 张）...`;
     cSearch.value = charBindSearch;
-    cSearch.addEventListener('input', () => {
-      charBindSearch = cSearch.value.trim();
-      renderBodyOnly();
-    });
+
     const onlyBWrap = el('label', 'cv-row');
     onlyBWrap.style.fontSize = '12px';
     const onlyBChk = document.createElement('input');
     onlyBChk.type = 'checkbox';
     onlyBChk.checked = charBindOnlyBound;
-    onlyBChk.addEventListener('change', () => {
-      charBindOnlyBound = onlyBChk.checked;
-      renderBodyOnly();
-    });
     onlyBWrap.append(onlyBChk, el('span', '', '仅看已绑定'));
     headBar.append(cSearch, onlyBWrap);
-    listCard.append(el('div', '', '系统全部角色卡绑定管理（可设为「绑定整卡」或点「指定聊天」只绑某几个聊天）'), headBar);
 
-    const shownChars = allChars.filter((c) => {
-      const isWhole = Boolean(store.boundCharacters?.[c.avatar]);
-      const chatCnt = boundChatCountByAv.get(c.avatar) || 0;
-      if (charBindOnlyBound && !isWhole && chatCnt === 0) return false;
-      if (charBindSearch && !`${c.name} ${c.avatar}`.toLowerCase().includes(charBindSearch.toLowerCase())) return false;
-      return true;
-    });
+    const charListSlot = el('div', '');
+    listCard.append(el('div', '', '系统全部角色卡绑定管理（可设为「绑定整卡」或点「指定聊天」只绑某几个聊天）'), headBar, charListSlot);
 
-    if (!shownChars.length) {
-      listCard.appendChild(el('div', 'cv-muted', allChars.length ? '当前筛选条件下没有匹配的角色卡。' : '未读取到酒馆角色卡列表。'));
-    } else {
+    const renderCharListOnly = () => {
+      charListSlot.textContent = '';
+      const shownChars = allChars.filter((c) => {
+        const isWhole = Boolean(store.boundCharacters?.[c.avatar]);
+        const chatCnt = boundChatCountByAv.get(c.avatar) || 0;
+        if (charBindOnlyBound && !isWhole && chatCnt === 0) return false;
+        if (charBindSearch && !`${c.name} ${c.avatar}`.toLowerCase().includes(charBindSearch.toLowerCase())) return false;
+        return true;
+      });
+
+      if (!shownChars.length) {
+        charListSlot.appendChild(el('div', 'cv-muted', allChars.length ? '当前筛选条件下没有匹配的角色卡。' : '未读取到酒馆角色卡列表。'));
+        return;
+      }
+
       const cList = el('div', 'cv-compact-list');
       for (const ch of shownChars) {
         const isWhole = Boolean(store.boundCharacters?.[ch.avatar]);
@@ -2976,10 +3003,8 @@ export function openVaultModal(initialTab = 'library') {
         wholeBtn.type = 'button';
         wholeBtn.addEventListener('click', () => {
           const nowOn = toggleCharacterBinding(ch.avatar, ch.name);
-          if (isCur) {
-            evaluateBindingForCurrentChat({ isNewChat: false });
-            notifyPluginStateChanged();
-          }
+          if (isCur) evaluateBindingForCurrentChat({ isNewChat: false });
+          notifyPluginStateChanged();
           showToast(nowOn ? `已绑定整卡「${ch.name}」` : `已解绑整卡「${ch.name}」`, 'info', { logAction: '切换整卡绑定' });
           renderAll();
         });
@@ -2996,8 +3021,20 @@ export function openVaultModal(initialTab = 'library') {
         row.append(info, acts);
         cList.appendChild(row);
       }
-      listCard.appendChild(cList);
-    }
+      charListSlot.appendChild(cList);
+    };
+
+    // Update ONLY charListSlot so cSearch never loses focus or collapses mobile keyboard!
+    cSearch.addEventListener('input', () => {
+      charBindSearch = cSearch.value.trim();
+      renderCharListOnly();
+    });
+    onlyBChk.addEventListener('change', () => {
+      charBindOnlyBound = onlyBChk.checked;
+      renderCharListOnly();
+    });
+
+    renderCharListOnly();
     body.appendChild(listCard);
 
     // 4. Individually Bound Chats Overview
@@ -3017,10 +3054,8 @@ export function openVaultModal(initialTab = 'library') {
         rmBtn.type = 'button';
         rmBtn.addEventListener('click', () => {
           toggleChatBinding(bc.chatId, bc.charAvatar, bc.charName);
-          if (bc.chatId === target.chatId) {
-            evaluateBindingForCurrentChat({ isNewChat: false });
-            notifyPluginStateChanged();
-          }
+          if (bc.chatId === target.chatId) evaluateBindingForCurrentChat({ isNewChat: false });
+          notifyPluginStateChanged();
           renderAll();
         });
         row.append(info, rmBtn);

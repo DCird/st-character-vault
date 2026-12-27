@@ -361,13 +361,26 @@ export function setPluginEnabled(enabled) {
   return store.pluginEnabled;
 }
 
+function restorePluginIfNoRulesRemain(store, hadRulesBefore) {
+  const stillHasRules =
+    Object.keys(store.boundCharacters || {}).length > 0 ||
+    Object.keys(store.boundChats || {}).length > 0;
+  if (hadRulesBefore && !stillHasRules && store.pluginEnabled === false) {
+    store.pluginEnabled = true;
+    return true;
+  }
+  return false;
+}
+
 export function toggleCharacterBinding(avatar, name = '') {
   const av = String(avatar || '').trim();
   if (!av) return false;
   const store = getStore();
+  const hadRules = hasAnyBindingRules();
   if (!store.boundCharacters || typeof store.boundCharacters !== 'object') store.boundCharacters = {};
   if (store.boundCharacters[av]) {
     delete store.boundCharacters[av];
+    restorePluginIfNoRulesRemain(store, hadRules);
     saveStore(store);
     return false;
   }
@@ -386,9 +399,11 @@ export function toggleChatBinding(chatId, charAvatar = '', charName = '') {
   const cid = normalizeChatKey(chatId);
   if (!cid) return false;
   const store = getStore();
+  const hadRules = hasAnyBindingRules();
   if (!store.boundChats || typeof store.boundChats !== 'object') store.boundChats = {};
   if (store.boundChats[cid]) {
     delete store.boundChats[cid];
+    restorePluginIfNoRulesRemain(store, hadRules);
     saveStore(store);
     return false;
   }
@@ -405,6 +420,18 @@ export function toggleChatBinding(chatId, charAvatar = '', charName = '') {
   };
   saveStore(store);
   return true;
+}
+
+export function removeChatBinding(chatId) {
+  const cid = normalizeChatKey(chatId);
+  if (!cid) return { removed: false, restoredPlugin: false };
+  const store = getStore();
+  if (!store.boundChats?.[cid]) return { removed: false, restoredPlugin: false };
+  const hadRules = hasAnyBindingRules();
+  delete store.boundChats[cid];
+  const restoredPlugin = restorePluginIfNoRulesRemain(store, hadRules);
+  saveStore(store);
+  return { removed: true, restoredPlugin };
 }
 
 export function evaluateBindingForCurrentChat({ isNewChat = false } = {}) {

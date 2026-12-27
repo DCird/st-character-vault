@@ -11,6 +11,7 @@ import {
   listRecords,
   normalizeChatKey,
   recordChatWorldbookBinding,
+  removeChatBinding,
   removeChatWorldbookBinding,
   savePendingDraft,
   upsertRecord
@@ -44,6 +45,8 @@ let menuObserver = null;
 let chatObserver = null;
 let decorateTimer = null;
 let protocolBindTimer = null;
+let bindingEvalTimer = null;
+let pendingIsNewChat = false;
 const eventCleanups = [];
 const processedBlockKeys = new Set();
 let lastActiveChat = { chatId: '', wbName: '', charName: '' };
@@ -103,6 +106,17 @@ function applyBindingEvaluation({ isNewChat = false } = {}) {
   syncPluginRuntimeState();
 }
 
+function scheduleBindingEvaluation({ isNewChat = false, delayMs = 340 } = {}) {
+  if (isNewChat) pendingIsNewChat = true;
+  if (bindingEvalTimer) clearTimeout(bindingEvalTimer);
+  bindingEvalTimer = setTimeout(() => {
+    bindingEvalTimer = null;
+    const isNew = pendingIsNewChat;
+    pendingIsNewChat = false;
+    applyBindingEvaluation({ isNewChat: isNew });
+  }, delayMs);
+}
+
 function snapshotCurrentChatBinding() {
   if (!isPluginActive()) return;
   const ctx = getSTContext();
@@ -117,16 +131,26 @@ function snapshotCurrentChatBinding() {
 }
 
 async function handleChatDeletedPrompt(deletedChatArg) {
-  if (!isPluginActive()) return;
-  const store = getStore();
-  if (store.promptDeleteChatWorldbookOnChatDelete === false) return;
-
   const rawArg = typeof deletedChatArg === 'string' ? deletedChatArg : (deletedChatArg?.chatId || deletedChatArg?.file_name || '');
   const deletedKey = normalizeChatKey(rawArg) || lastActiveChat.chatId;
   if (!deletedKey) return;
+
+  // Always clean up per-chat mute entries and any dead per-chat binding rule
   clearMutedForChat(deletedKey);
+  const { removed: removedChatRule, restoredPlugin } = removeChatBinding(deletedKey);
+  if (removedChatRule) {
+    addLog('info', `已清理已删聊天的残留绑定「${deletedKey}」`, restoredPlugin ? '绑定名单已清空，插件总开关已自动恢复开启' : '');
+    if (restoredPlugin) syncPluginRuntimeState();
+  }
+
+  const store = getStore();
+  if (store.promptDeleteChatWorldbookOnChatDelete === false) return;
 
   const saved = getChatWorldbookBinding(deletedKey);
+  // Allow prompting even if switching away from the deleted chat just triggered auto-sleep,
+  // as long as this deleted chat actually has a recorded Vault-managed chat worldbook binding!
+  if (!isPluginActive() && !saved) return;
+
   const wbName =
     saved?.wbName ||
     (lastActiveChat.chatId === deletedKey ? lastActiveChat.wbName : '');
@@ -270,6 +294,7 @@ async function handleAutoArchiveFromLatestReply() {
   const store = getStore();
   const archiveMode = store.archiveMode || 'review';
   const tpl = store.defaultTemplate || 'nsfw_harem';
+  const reviewQueue = [];
 
   for (const blk of blocks) {
     const dedupKey = `${ctx.chatId || 'chat'}:${targetIdx}:${blk.mode}:${blk.draft.name}:${blk.raw.length}`;
@@ -324,8 +349,9 @@ async function handleAutoArchiveFromLatestReply() {
     if (archiveMode === 'auto') {
       try {
         const { record, isUpdate } = upsertRecord({ ...mergedDraft, id: existing?.id }, { pushHistory: true });
+        const isMuted = isCharacterMutedInChat(ctx.chatId || '', record.name);
         let synced = false;
-        if (hasWorldbookWriteCapability()) {
+        if (!isMuted && hasWorldbookWriteCapability()) {
           try {
             await syncRecordToChatWorldbook(record);
             synced = true;
@@ -338,7 +364,9 @@ async function handleAutoArchiveFromLatestReply() {
           gotPic = await tryAutoFetchPortraitForRecord(record).catch(() => false);
         }
         showToast(
-          `✦ 自动侦测收录：已${isUpdate ? '更新' : '建档'}「${record.name}」${synced ? '并同步聊天世界书' : ''}${gotPic ? ' · 已配立绘' : ''}`,
+          `✦ 自动侦测收录：已${isUpdate ? '更新' : '建档'}「${record.name}」${
+            isMuted ? '（本聊已排除，仅更新主库）' : synced ? '并同步聊天世界书' : ''
+          }${gotPic ? ' · 已配立绘' : ''}`,
           'success',
           { logAction: '自动协议建档' }
         );
@@ -349,21 +377,55 @@ async function handleAutoArchiveFromLatestReply() {
     } else {
       // Persist immediately to pendingDrafts BEFORE opening modal so accidental close / lag NEVER loses the draft!
       savePendingDraft({ mode: blk.mode, draft: mergedDraft, chatId: ctx.chatId || '', floor: targetIdx });
-      addLog('info', `侦测到自动建档块「${blk.draft.name}」`, '已暂存待验收队列并弹出确认编辑界面');
+      addLog('info', `侦测到自动建档块「${blk.draft.name}」`, '已暂存待验收队列并排入确认编辑队列');
+      reviewQueue.push({ mergedDraft, existing });
+      scheduleDecorateDom(120);
+    }
+  }
+
+  if (reviewQueue.length > 0) {
+    const total = reviewQueue.length;
+    const openNext = (idx) => {
+      if (idx >= total) return;
+      const { mergedDraft, existing } = reviewQueue[idx];
+      const seqTag = total > 1 ? ` (${idx + 1}/${total})` : '';
       openEditorModal(
         { ...mergedDraft, id: existing?.id || '', history: existing?.history || [] },
         {
           title: existing
-            ? `自动侦测到角色演进更新（旧值对比）· ${mergedDraft.name}`
-            : `自动侦测到新角色建档（请确认入库）· ${mergedDraft.name}`,
+            ? `自动侦测到角色演进更新（旧值对比）· ${mergedDraft.name}${seqTag}`
+            : `自动侦测到新角色建档（请确认入库）· ${mergedDraft.name}${seqTag}`,
           diffFrom: existing || null,
           isPendingDraft: true,
-          onSaved: () => refreshBadgesSavedState(isCharacterSavedInVault)
+          onSaved: () => {
+            refreshBadgesSavedState(isCharacterSavedInVault);
+            if (idx + 1 < total) setTimeout(() => openNext(idx + 1), 60);
+          },
+          onDismissed: () => {
+            if (idx + 1 < total) setTimeout(() => openNext(idx + 1), 60);
+          }
         }
       );
-      scheduleDecorateDom(120);
-    }
+    };
+    openNext(0);
   }
+}
+
+export function isKeyMentionedInText(text, key, fullName = '') {
+  const src = String(text || '');
+  const k = String(key || '').trim();
+  const fn = String(fullName || '').trim();
+  if (!src || !k) return false;
+  // Block accidental 1-char alias false positives unless it is literally the character's exact full name
+  if (k.length < 2 && k.toLowerCase() !== fn.toLowerCase()) return false;
+  // Pure ASCII / alphanumeric keywords use boundary matching so e.g. "2B" won't match "12B" and "Al" won't match "also"
+  if (/^[a-z0-9_.\-+]+$/i.test(k)) {
+    if (k.length < 2) return false;
+    const escaped = k.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const re = new RegExp(`(?:^|[^a-z0-9_])${escaped}(?:$|[^a-z0-9_])`, 'i');
+    return re.test(src);
+  }
+  return src.toLowerCase().includes(k.toLowerCase());
 }
 
 async function handleAutoSyncOnMessage() {
@@ -382,7 +444,6 @@ async function handleAutoSyncOnMessage() {
   if (!recentText) return;
 
   const curChatId = ctx?.chatId || '';
-  const recentLower = recentText.toLowerCase();
   const synced = await getSyncedNameSet();
   const records = listRecords();
   let newlySynced = 0;
@@ -391,7 +452,7 @@ async function handleAutoSyncOnMessage() {
     if (synced.has(rec.name)) continue;
     if (isCharacterMutedInChat(curChatId, rec.name)) continue;
     const keys = Array.isArray(rec.keys) && rec.keys.length ? rec.keys : [rec.name];
-    if (keys.some((k) => k && recentLower.includes(String(k).toLowerCase()))) {
+    if (keys.some((k) => isKeyMentionedInText(recentText, k, rec.name))) {
       try {
         await syncRecordToChatWorldbook(rec);
         newlySynced++;
@@ -441,11 +502,11 @@ function attachHostEvents() {
   });
 
   bind(evTypes.CHAT_CREATED, () => {
-    setTimeout(() => applyBindingEvaluation({ isNewChat: true }), 250);
+    scheduleBindingEvaluation({ isNewChat: true, delayMs: 320 });
   });
 
   bind(evTypes.CHAT_CHANGED, () => {
-    setTimeout(() => applyBindingEvaluation({ isNewChat: false }), 350);
+    scheduleBindingEvaluation({ isNewChat: false, delayMs: 360 });
   });
 
   bind(evTypes.WORLDINFO_UPDATED, () => {
@@ -454,14 +515,12 @@ function attachHostEvents() {
   });
 
   bind(evTypes.CHAT_DELETED, (chatId) => {
-    if (!isPluginActive()) return;
     handleChatDeletedPrompt(chatId).catch((err) => {
       addLog('error', '检测已删聊天世界书异常', err.message || String(err));
     });
   });
 
   bind(evTypes.GROUP_CHAT_DELETED, (chatId) => {
-    if (!isPluginActive()) return;
     handleChatDeletedPrompt(chatId).catch((err) => {
       addLog('error', '检测已删群聊世界书异常', err.message || String(err));
     });
@@ -517,6 +576,11 @@ function teardownExtension() {
     clearTimeout(decorateTimer);
     decorateTimer = null;
   }
+  if (bindingEvalTimer) {
+    clearTimeout(bindingEvalTimer);
+    bindingEvalTimer = null;
+  }
+  pendingIsNewChat = false;
   if (menuObserver) {
     menuObserver.disconnect();
     menuObserver = null;

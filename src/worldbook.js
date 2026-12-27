@@ -262,10 +262,10 @@ export async function syncRecordToChatWorldbook(record) {
   throw new Error('缺少世界书写入方法');
 }
 
-export async function unsyncRecordFromChatWorldbook(name) {
+export async function unsyncRecordFromChatWorldbook(name, { mute = true } = {}) {
   const cleanName = String(name || '').trim();
   const curChatId = getSTContext()?.chatId || '';
-  if (curChatId && cleanName) muteCharacterInChat(curChatId, cleanName);
+  if (mute && curChatId && cleanName) muteCharacterInChat(curChatId, cleanName);
 
   const th = getTavernHelper();
   if (!th.getChatWorldbookName || !th.deleteWorldbookEntries) {
