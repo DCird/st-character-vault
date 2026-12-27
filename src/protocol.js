@@ -1,24 +1,34 @@
+import { getTemplateSpec } from './storage.js';
+
 // ========================
 // Auto-Archive Protocol Worldbook Builder, Message Detector & Minimalist DOM Badge Decorator
 // ========================
 export const PROTOCOL_ENTRY_NAME = '系统:万界档案自动建档协议';
 
+function cleanPromptLine(s) {
+  return String(s || '')
+    .replace(/\{\{user\}\}/gi, '同伴')
+    .replace(/\r?\n/g, '；')
+    .replace(/"/g, '“')
+    .trim();
+}
+
 export function buildProtocolWorldbookContent(templateType = 'nsfw_harem') {
-  const isNsfw = templateType !== 'general_rp';
-  const q2Desc = isNsfw
-    ? '原味语料②：一句极具辨识度的羞耻嘴硬或撒娇反差台词（带语气停顿与口癖）'
-    : '原味语料②：一句极具辨识度的情绪波动或防备时的代表台词（带语气停顿与口癖）';
-  const q3Desc = isNsfw
-    ? '原味语料③：一句高潮失神崩溃时仍贴合原身份的反差台词'
-    : '原味语料③：一句动摇、失态或流露真心时的代表台词';
-  const extraDesc = isNsfw
-    ? '（80~160字，分号分段）敏感带分布与受刺激时的生理/神态反应；原作能力色欲化转译机制；专属助战技或特殊体质表现'
-    : '（80~160字，分号分段）核心身世背景与立场阵营；关键人际关系与隐藏秘密/弱点；代表性能力、武器或招牌招式细节';
+  const tpl = getTemplateSpec(templateType);
+  const rulesText = cleanPromptLine(tpl.promptRules);
+  const lookDesc = cleanPromptLine(tpl.lookHint);
+  const personaDesc = cleanPromptLine(tpl.personaHint);
+  const q1Desc = cleanPromptLine(tpl.q1Hint);
+  const q2Desc = cleanPromptLine(tpl.q2Hint);
+  const q3Desc = cleanPromptLine(tpl.q3Hint);
+  const extraDesc = cleanPromptLine(tpl.extraHint);
 
   return [
     '<vault_auto_archive_protocol>',
     '协议定位:',
     '  角色职责: "兼任专业角色绿灯建档助手；在叙事正文末尾附带高密度结构化角色档案块，供外部档案库插件自动侦测并收录为独立世界书条目"',
+    `  当前模板: "${cleanPromptLine(tpl.name)}"`,
+    ...(rulesText ? [`  模板专项指令: "${rulesText}"`] : []),
     '  独立性: "仅在回复最末尾按固定格式附带折叠标签块，绝不打断正文叙事，正文中绝不提及系统、世界书、建档或插件概念"',
     '',
     '触发时机:',
@@ -45,9 +55,9 @@ export function buildProtocolWorldbookContent(templateType = 'nsfw_harem') {
     '    work: 原作文娱作品名称（原创填原创）',
     '    keys: 角色正式名, 常用简称, 外号, 英文或日文原名（3~5个便于绿灯触发）',
     '    tags: 阵营或作品风格标签1, 性格定位标签2, 分类标签3',
-    '    look: （60~140字，分号分段）发色发型、瞳色眉眼与五官气质；身高体型与身材曲线特征；经典衣着款式材质与层次细节；标志配饰、武器或身体印记',
-    '    persona: （80~160字，分号分段）原生性格底色与核心执念/价值观；明确的第一人称自称、时代语境与招牌口癖/句式特征；外在伪装与动摇/亲密时的反差表现及防 OOC 锚点',
-    '    q1: 原味语料①：一句平时常态极具人物辨识度的代表台词',
+    `    look: ${lookDesc}`,
+    `    persona: ${personaDesc}`,
+    `    q1: ${q1Desc}`,
     `    q2: ${q2Desc}`,
     `    q3: ${q3Desc}`,
     `    extra: ${extraDesc}`,

@@ -3,9 +3,49 @@ const IDB_NAME = 'st_character_vault_portraits_v1';
 const IDB_STORE = 'portraits';
 const FALLBACK_LS_KEY = 'st_character_vault_fallback_v1';
 
+export const BUILTIN_TEMPLATES = {
+  nsfw_harem: {
+    id: 'nsfw_harem',
+    name: '色情后宫 / 唤灵专用模板',
+    builtin: true,
+    promptRules:
+      '聚焦角色原作气质、色气魅力、强烈反差感与身体细节；充分提炼发瞳体型、衣着配饰、原生性格底色、第一人称自称、招牌口癖、高辨识度三段语料以及敏感带与色欲化专属能力。',
+    lookHint: '（60~140字，分号分段）发色发型、瞳色眉眼与五官气质；身高体型与身材曲线特征；经典衣着款式材质与层次细节；标志配饰、武器或身体印记',
+    personaHint: '（80~160字，分号分段）原生性格底色与核心执念/价值观；明确的第一人称自称、时代语境与招牌口癖/句式特征；外在伪装与动摇/亲密时的反差表现及防 OOC 锚点',
+    q1Hint: '原味语料①：一句平时常态极具人物辨识度的代表台词',
+    q2Hint: '原味语料②：一句极具辨识度的羞耻嘴硬或撒娇反差台词（带语气停顿与口癖）',
+    q3Hint: '原味语料③：一句高潮失神崩溃时仍贴合原身份的反差台词',
+    extraHint: '（80~160字，分号分段）敏感带分布与受刺激时的生理/神态反应；原作能力色欲化转译机制；专属助战技或特殊体质表现',
+    q2Label: '羞耻反差台词',
+    q3Label: '高潮失神台词',
+    extraLabel: '敏感带与色欲化能力',
+    wbExtraSection: '敏感带与专属能力',
+    wbExtraKey: '敏感与色欲化能力'
+  },
+  general_rp: {
+    id: 'general_rp',
+    name: '通用防 OOC 角色模板',
+    builtin: true,
+    promptRules:
+      '适用于所有正剧、冒险、奇幻、科幻与日常角色卡；聚焦原作还原度、稳定语风、核心动机、人际立场与标志能力，杜绝脸谱化与 OOC。',
+    lookHint: '（60~140字，分号分段）发色发型、瞳色眉眼与五官气质；身高体型与举止体态；经典衣着款式材质与层次细节；标志配饰、武器或随身物件',
+    personaHint: '（80~160字，分号分段）原生性格底色与核心执念/价值观；明确的第一人称自称、时代语境与招牌口癖/句式特征；外在伪装与动摇/真情流露时的反差表现及防 OOC 锚点',
+    q1Hint: '原味语料①：一句平时常态极具人物辨识度的代表台词',
+    q2Hint: '原味语料②：一句极具辨识度的情绪波动或防备时的代表台词（带语气停顿与口癖）',
+    q3Hint: '原味语料③：一句动摇、失态或流露真心时的代表台词',
+    extraHint: '（80~160字，分号分段）核心身世背景与立场阵营；关键人际关系与隐藏秘密/弱点；代表性能力、武器或招牌招式细节',
+    q2Label: '情绪波动台词',
+    q3Label: '失态或动摇台词',
+    extraLabel: '背景秘密、人际关系与代表能力',
+    wbExtraSection: '背景关系与能力',
+    wbExtraKey: '背景秘密与能力'
+  }
+};
+
 export const DEFAULT_SETTINGS = {
   archiveMode: 'review', // 'auto' | 'review'
-  defaultTemplate: 'nsfw_harem', // 'nsfw_harem' | 'general_rp'
+  defaultTemplate: 'nsfw_harem', // builtin or custom template id
+  libraryViewMode: 'card', // 'card' | 'compact'
   autoSyncOnMention: false,
   autoBindProtocolWorldbook: true,
   promptDeleteChatWorldbookOnChatDelete: true,
@@ -37,6 +77,7 @@ export const DEFAULT_SETTINGS = {
     temperature: 0.5,
     maxTokens: 2000
   },
+  customTemplates: {}, // tplId -> CustomTemplateSpec
   records: {}, // id -> CharacterRecord
   pendingDrafts: [], // [{ mode, draft, chatId, floor, savedAt }]
   chatWorldbookBindings: {} // normalizedChatId -> { wbName, charName, updatedAt }
@@ -212,6 +253,76 @@ export function clearAllPendingDrafts() {
 export function listRecords() {
   const store = getStore();
   return Object.values(store.records || {}).sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+}
+
+export function listAllTemplates() {
+  const store = getStore();
+  const customs = Object.values(store.customTemplates || {})
+    .filter((t) => t && t.id && t.name)
+    .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+  return [BUILTIN_TEMPLATES.nsfw_harem, BUILTIN_TEMPLATES.general_rp, ...customs];
+}
+
+export function getTemplateSpec(templateId) {
+  const id = String(templateId || '').trim();
+  if (BUILTIN_TEMPLATES[id]) return BUILTIN_TEMPLATES[id];
+  const store = getStore();
+  const custom = store.customTemplates?.[id];
+  if (custom && custom.name) {
+    const base = BUILTIN_TEMPLATES.general_rp;
+    return {
+      ...base,
+      ...custom,
+      builtin: false
+    };
+  }
+  return BUILTIN_TEMPLATES.nsfw_harem;
+}
+
+export function upsertCustomTemplate(input) {
+  const name = String(input?.name || '').trim();
+  if (!name) throw new Error('模板名称不能为空');
+  const store = getStore();
+  if (!store.customTemplates || typeof store.customTemplates !== 'object') {
+    store.customTemplates = {};
+  }
+  const existingId = input?.id && !BUILTIN_TEMPLATES[input.id] ? String(input.id).trim() : '';
+  const id = existingId || 'tpl_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 6);
+  const base = BUILTIN_TEMPLATES.general_rp;
+  const tpl = {
+    id,
+    name,
+    builtin: false,
+    promptRules: String(input?.promptRules || '').trim(),
+    lookHint: String(input?.lookHint || '').trim() || base.lookHint,
+    personaHint: String(input?.personaHint || '').trim() || base.personaHint,
+    q1Hint: String(input?.q1Hint || '').trim() || base.q1Hint,
+    q2Hint: String(input?.q2Hint || '').trim() || base.q2Hint,
+    q3Hint: String(input?.q3Hint || '').trim() || base.q3Hint,
+    extraHint: String(input?.extraHint || '').trim() || base.extraHint,
+    q2Label: String(input?.q2Label || '').trim() || '反差或情绪台词',
+    q3Label: String(input?.q3Label || '').trim() || '失态或深层台词',
+    extraLabel: String(input?.extraLabel || '').trim() || '扩展设定与能力',
+    wbExtraSection: String(input?.wbExtraSection || '').trim() || '扩展设定与专属能力',
+    wbExtraKey: String(input?.wbExtraKey || '').trim() || '核心扩展细节',
+    updatedAt: Date.now()
+  };
+  store.customTemplates[id] = tpl;
+  saveStore(store);
+  return tpl;
+}
+
+export function deleteCustomTemplate(tplId) {
+  const id = String(tplId || '').trim();
+  if (!id || BUILTIN_TEMPLATES[id]) return false;
+  const store = getStore();
+  if (!store.customTemplates?.[id]) return false;
+  delete store.customTemplates[id];
+  if (store.defaultTemplate === id) {
+    store.defaultTemplate = 'nsfw_harem';
+  }
+  saveStore(store);
+  return true;
 }
 
 export function findRecordByName(name) {
@@ -396,9 +507,21 @@ function makeXmlTag(name) {
   return `character_${ascii ? ascii + '_' : ''}${hex}`;
 }
 
+function sanitizeYamlKey(rawKey, fallback) {
+  const clean = String(rawKey || '')
+    .replace(/[:：\r\n"'{}[\]]/g, '')
+    .trim();
+  return clean || fallback;
+}
+
 export function formatRecordToWorldbookXmlYaml(rec) {
   const tag = makeXmlTag(rec.name);
-  const isNsfw = rec.template !== 'general_rp';
+  const tpl = getTemplateSpec(rec.template);
+  const q2Key = sanitizeYamlKey(tpl.q2Label, '情绪波动台词');
+  const q3Key = sanitizeYamlKey(tpl.q3Label, '失态或动摇台词');
+  const extraSection = sanitizeYamlKey(tpl.wbExtraSection, '背景关系与能力');
+  const extraKey = sanitizeYamlKey(tpl.wbExtraKey, '核心扩展细节');
+
   const lines = [
     `<${tag}>`,
     '基础档案:',
@@ -414,11 +537,11 @@ export function formatRecordToWorldbookXmlYaml(rec) {
     '',
     '原味语料锚点:',
     `  常态台词: ${yamlQuote(rec.q1)}`,
-    isNsfw ? `  羞耻反差台词: ${yamlQuote(rec.q2)}` : `  情绪波动台词: ${yamlQuote(rec.q2)}`,
-    isNsfw ? `  高潮失神台词: ${yamlQuote(rec.q3)}` : `  失态或动摇台词: ${yamlQuote(rec.q3)}`,
+    `  ${q2Key}: ${yamlQuote(rec.q2)}`,
+    `  ${q3Key}: ${yamlQuote(rec.q3)}`,
     '',
-    isNsfw ? '敏感带与专属能力:' : '背景关系与能力:',
-    ...formatYamlFieldLines(isNsfw ? '敏感与色欲化能力' : '背景秘密与能力', rec.extraField),
+    `${extraSection}:`,
+    ...formatYamlFieldLines(extraKey, rec.extraField),
     `</${tag}>`
   ];
   return lines.join('\n');
@@ -640,6 +763,7 @@ export async function exportVaultPayload({ workFilter = '__ALL__', includePortra
       }
     }
   }
+  const store = getStore();
   return {
     format: 'st-character-vault-backup',
     schemaVersion: 1,
@@ -647,7 +771,8 @@ export async function exportVaultPayload({ workFilter = '__ALL__', includePortra
     count: filtered.length,
     includesPortraits: includePortraits,
     records: filtered,
-    portraits
+    portraits,
+    customTemplates: store.customTemplates || {}
   };
 }
 
@@ -664,7 +789,13 @@ export function analyzeImportPayload(payload) {
     if (ex) conflicts.push({ incoming: rec, existing: ex });
     else fresh.push(rec);
   }
-  return { total: incoming.length, fresh, conflicts, portraits: payload.portraits || {} };
+  return {
+    total: incoming.length,
+    fresh,
+    conflicts,
+    portraits: payload.portraits || {},
+    customTemplates: payload.customTemplates || {}
+  };
 }
 
 export async function applyImportPayload(analysis, strategy = 'skip') {
@@ -672,6 +803,19 @@ export async function applyImportPayload(analysis, strategy = 'skip') {
   let overwritten = 0;
   let skipped = 0;
   const portraits = analysis.portraits || {};
+
+  // Merge imported custom templates safely
+  if (analysis.customTemplates && typeof analysis.customTemplates === 'object') {
+    const store = getStore();
+    if (!store.customTemplates || typeof store.customTemplates !== 'object') store.customTemplates = {};
+    for (const [tid, tpl] of Object.entries(analysis.customTemplates)) {
+      if (!tid || BUILTIN_TEMPLATES[tid] || !tpl?.name) continue;
+      if (!store.customTemplates[tid] || strategy === 'overwrite') {
+        store.customTemplates[tid] = { ...tpl, id: tid, builtin: false };
+      }
+    }
+    saveStore(store);
+  }
 
   const importOne = async (rec, existing) => {
     const oldId = rec.id;

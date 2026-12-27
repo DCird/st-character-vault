@@ -229,11 +229,12 @@ async function handleAutoArchiveFromLatestReply() {
             addLog('error', `自动收录同步世界书失败「${record.name}」`, e.message || String(e));
           }
         }
-        if (!isUpdate && store.autoFetchPortrait && !record.portraitMeta) {
-          tryAutoFetchPortraitForRecord(record).catch(() => {});
+        let gotPic = false;
+        if (store.autoFetchPortrait && !record.portraitMeta) {
+          gotPic = await tryAutoFetchPortraitForRecord(record).catch(() => false);
         }
         showToast(
-          `✦ 自动侦测收录：已${isUpdate ? '更新' : '建档'}「${record.name}」${synced ? '并同步聊天世界书' : ''}`,
+          `✦ 自动侦测收录：已${isUpdate ? '更新' : '建档'}「${record.name}」${synced ? '并同步聊天世界书' : ''}${gotPic ? ' · 已配立绘' : ''}`,
           'success',
           { logAction: '自动协议建档' }
         );

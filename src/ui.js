@@ -1,9 +1,11 @@
 import {
+  BUILTIN_TEMPLATES,
   analyzeImportPayload,
   applyImportPayload,
   cleanupOrphanPortraits,
   clearAllPendingDrafts,
   compressImageToDataUrl,
+  deleteCustomTemplate,
   deletePortrait,
   deleteRecord,
   exportStandardWorldbookJson,
@@ -14,6 +16,8 @@ import {
   getPortraitStorageStats,
   getSTContext,
   getStore,
+  getTemplateSpec,
+  listAllTemplates,
   listPendingDrafts,
   listRecords,
   putPortrait,
@@ -21,6 +25,7 @@ import {
   rollbackRecord,
   savePendingDraft,
   saveStore,
+  upsertCustomTemplate,
   upsertRecord
 } from './storage.js';
 import {
@@ -706,19 +711,20 @@ export function openEditorModal(initialData, { title = '', diffFrom = null, onSa
   head.append(titleEl, closeBtn);
   modal.appendChild(head);
 
-  const isNsfw = data.template !== 'general_rp';
+  const tplSpec = getTemplateSpec(data.template);
+  const allTpls = listAllTemplates();
   const fields = [
     { key: 'name', label: '角色名称（必填）', type: 'input', ph: '例如：阿尔托莉雅' },
     { key: 'work', label: '原作文娱作品', type: 'input', ph: '例如：Fate系列' },
-    { key: 'template', label: '档案模板类型', type: 'select', opts: [['nsfw_harem', '色情后宫 / 唤灵专用'], ['general_rp', '通用防 OOC 角色模板']] },
+    { key: 'template', label: '档案模板类型', type: 'select', opts: allTpls.map((t) => [t.id, t.builtin ? t.name : `[自定义] ${t.name}`]) },
     { key: 'keys', label: '绿灯触发关键词（逗号分隔，建议含简称/别名）', type: 'input', ph: '例如：阿尔托莉雅, 呆毛王, Saber' },
     { key: 'tags', label: '自定义标签 / 编队分组（逗号分隔，选填）', type: 'input', ph: '例如：踢馆一队, 奇幻' },
-    { key: 'look', label: '外貌身材与标志配饰', type: 'textarea', ph: '发瞳、身材曲线、经典衣着及标志配饰' },
-    { key: 'persona', label: '性格底色、第一人称自称与反差表现', type: 'textarea', ph: '原生性格、自称、时代语境及反差表现' },
-    { key: 'q1', label: '原味语料① · 平时常态台词', type: 'input', ph: '一句原汁原味的平时常态台词' },
-    { key: 'q2', label: isNsfw ? '原味语料② · 羞耻嘴硬 / 撒娇反差台词' : '原味语料② · 情绪波动 / 防备台词', type: 'input', ph: '一句代表反差或情绪波动的台词' },
-    { key: 'q3', label: isNsfw ? '原味语料③ · 高潮失神崩溃台词' : '原味语料③ · 动摇 / 流露真心台词', type: 'input', ph: '一句失神或动摇时仍贴合身份的台词' },
-    { key: 'extraField', label: isNsfw ? '敏感带与色欲化能力' : '背景秘密、人际关系与代表能力', type: 'textarea', ph: '敏感带分布与专属能力，或背景秘密' }
+    { key: 'look', label: '外貌身材与标志配饰', type: 'textarea', ph: tplSpec.lookHint },
+    { key: 'persona', label: '性格底色、第一人称自称与反差表现', type: 'textarea', ph: tplSpec.personaHint },
+    { key: 'q1', label: '原味语料① · 平时常态台词', type: 'input', ph: tplSpec.q1Hint },
+    { key: 'q2', label: `原味语料② · ${tplSpec.q2Label}`, type: 'input', ph: tplSpec.q2Hint },
+    { key: 'q3', label: `原味语料③ · ${tplSpec.q3Label}`, type: 'input', ph: tplSpec.q3Hint },
+    { key: 'extraField', label: tplSpec.extraLabel, type: 'textarea', ph: tplSpec.extraHint }
   ];
 
   const ctrls = {};
@@ -823,9 +829,12 @@ export function openEditorModal(initialData, { title = '', diffFrom = null, onSa
         showToast(`已${isUpdate ? '更新' : '保存'}「${record.name}」${syncChk.checked ? '并同步至当前聊天绿灯世界书' : ''}`, 'success', {
           logAction: isUpdate ? '更新角色档案' : '新建角色档案'
         });
-        if (!isUpdate && store.autoFetchPortrait && !record.portraitMeta) {
+        if (store.autoFetchPortrait && !record.portraitMeta) {
           tryAutoFetchPortraitForRecord(record).then((ok) => {
-            if (ok && activeRefresh) activeRefresh();
+            if (ok) {
+              showToast(`已为「${record.name}」自动抓取并压缩立绘`, 'info');
+              if (activeRefresh) activeRefresh();
+            }
           });
         }
         if (onSaved) onSaved(record);
@@ -849,13 +858,24 @@ export function openEditorModal(initialData, { title = '', diffFrom = null, onSa
 }
 
 // ========================
-// AI Build / Incremental Update Flow
+// AI Build / Incremental Update Flow (with Template Switch & Rewrite Support)
 // ========================
-export async function triggerAiProfileFlow({ name, work = '', existing = null, rawSourceText = '', extraNote = '', template = null }) {
+export async function triggerAiProfileFlow({
+  name,
+  work = '',
+  existing = null,
+  rawSourceText = '',
+  extraNote = '',
+  template = null,
+  rewriteForTemplate = false
+}) {
   const store = getStore();
   const tpl = template || existing?.template || store.defaultTemplate || 'nsfw_harem';
+  const tplSpec = getTemplateSpec(tpl);
   const mode = store.archiveMode || 'review';
-  const label = existing ? `AI增量更新「${name}」` : `AI建档「${name || '设定提炼'}」`;
+  const label = existing
+    ? `AI更新「${name}」(${tplSpec.name})`
+    : `AI建档「${name || '设定提炼'}」(${tplSpec.name})`;
 
   try {
     const draft = await runWithStatus(label, () =>
@@ -865,7 +885,8 @@ export async function triggerAiProfileFlow({ name, work = '', existing = null, r
         template: tpl,
         existing,
         rawSourceText,
-        extraNote
+        extraNote,
+        rewriteForTemplate
       })
     );
 
@@ -880,7 +901,7 @@ export async function triggerAiProfileFlow({ name, work = '', existing = null, r
           addLog('error', `自动同步世界书失败「${record.name}」`, e.message || String(e));
         }
       }
-      if (!isUpdate && store.autoFetchPortrait && !record.portraitMeta) {
+      if (store.autoFetchPortrait && !record.portraitMeta) {
         await tryAutoFetchPortraitForRecord(record);
       }
       showToast(
@@ -897,7 +918,9 @@ export async function triggerAiProfileFlow({ name, work = '', existing = null, r
     openEditorModal(
       { ...draft, id: existing?.id || '', history: existing?.history || [] },
       {
-        title: existing ? `AI 增量更新预览（含旧值对比）· ${draft.name}` : `AI 建档预览与验收（可自由修改）· ${draft.name}`,
+        title: existing
+          ? `AI 更新预览（模板：${tplSpec.name}）· ${draft.name}`
+          : `AI 建档预览与验收（模板：${tplSpec.name}）· ${draft.name}`,
         diffFrom: existing || null,
         isPendingDraft: true
       }
@@ -906,6 +929,197 @@ export async function triggerAiProfileFlow({ name, work = '', existing = null, r
   } catch (_) {
     return null;
   }
+}
+
+function openAiUpdateOptionsModal(rec) {
+  closeSubModal();
+  const allTpls = listAllTemplates();
+  const curTplId = rec.template || getStore().defaultTemplate || 'nsfw_harem';
+
+  const overlay = el('div', 'cv-sub-overlay');
+  overlay.id = SUB_OVERLAY_ID;
+  const modal = el('div', 'cv-sub-modal');
+  modal.style.maxWidth = '460px';
+
+  const head = el('div', 'cv-row');
+  head.style.justifyContent = 'space-between';
+  const titleEl = el('div', '', `AI 更新设置 · ${rec.name}`);
+  titleEl.style.cssText = 'font-size:14px;font-weight:700;color:#0369a1;';
+  const closeBtn = el('button', 'cv-btn cv-btn-sm', '取消');
+  closeBtn.type = 'button';
+  closeBtn.addEventListener('click', () => closeSubModal());
+  head.append(titleEl, closeBtn);
+
+  const tplSel = el('select', 'cv-select');
+  for (const t of allTpls) {
+    tplSel.appendChild(new Option(t.builtin ? t.name : `[自定义] ${t.name}`, t.id));
+  }
+  tplSel.value = allTpls.some((t) => t.id === curTplId) ? curTplId : allTpls[0].id;
+
+  const rewriteWrap = el('label', 'cv-row');
+  rewriteWrap.style.fontSize = '12px';
+  const rewriteChk = document.createElement('input');
+  rewriteChk.type = 'checkbox';
+  rewriteChk.checked = false;
+  rewriteWrap.append(rewriteChk, el('span', '', '按所选模板全面重构所有字段（保留角色身份与核心底色）'));
+
+  tplSel.addEventListener('change', () => {
+    if (tplSel.value !== curTplId) rewriteChk.checked = true;
+  });
+
+  const noteInp = el('textarea', 'cv-textarea');
+  noteInp.placeholder = '选填补充指令（例如：补充刚觉醒的新形态、加强口癖还原、按新模板重写敏感带等）';
+  noteInp.style.minHeight = '64px';
+
+  const f1 = el('label', 'cv-field');
+  f1.append(el('span', '', '选择生成模板（支持切换为任意内置或自定义模板）'), tplSel);
+  const f2 = el('label', 'cv-field');
+  f2.append(el('span', '', '本次更新补充说明（选填）'), noteInp);
+
+  const foot = el('div', 'cv-row');
+  foot.style.justifyContent = 'flex-end';
+  const goBtn = el('button', 'cv-btn cv-btn-primary', '开始 AI 更新');
+  goBtn.type = 'button';
+  goBtn.addEventListener('click', () => {
+    const pickedTpl = tplSel.value;
+    const rewrite = rewriteChk.checked || pickedTpl !== curTplId;
+    const extraNote = noteInp.value.trim();
+    closeSubModal();
+    triggerAiProfileFlow({
+      name: rec.name,
+      work: rec.work,
+      existing: rec,
+      template: pickedTpl,
+      extraNote,
+      rewriteForTemplate: rewrite
+    });
+  });
+  foot.append(goBtn);
+
+  modal.append(head, f1, rewriteWrap, f2, foot);
+  overlay.addEventListener('click', (ev) => {
+    if (ev.target === overlay) closeSubModal();
+  });
+  overlay.appendChild(modal);
+  document.body.appendChild(overlay);
+}
+
+function openTemplateEditorModal(initialTpl = null, onSaved = null) {
+  closeSubModal();
+  const base = BUILTIN_TEMPLATES.general_rp;
+  const isEdit = Boolean(initialTpl?.id && !initialTpl.builtin);
+  const tpl = {
+    id: isEdit ? initialTpl.id : '',
+    name: isEdit ? initialTpl.name : (initialTpl?.name ? `${initialTpl.name} - 副本` : ''),
+    promptRules: initialTpl?.promptRules || '',
+    lookHint: initialTpl?.lookHint || base.lookHint,
+    personaHint: initialTpl?.personaHint || base.personaHint,
+    q1Hint: initialTpl?.q1Hint || base.q1Hint,
+    q2Label: initialTpl?.q2Label || '反差或情绪台词',
+    q2Hint: initialTpl?.q2Hint || base.q2Hint,
+    q3Label: initialTpl?.q3Label || '失态或深层台词',
+    q3Hint: initialTpl?.q3Hint || base.q3Hint,
+    extraLabel: initialTpl?.extraLabel || '扩展设定与能力',
+    extraHint: initialTpl?.extraHint || base.extraHint,
+    wbExtraSection: initialTpl?.wbExtraSection || '扩展设定与专属能力',
+    wbExtraKey: initialTpl?.wbExtraKey || '核心扩展细节'
+  };
+
+  const overlay = el('div', 'cv-sub-overlay');
+  overlay.id = SUB_OVERLAY_ID;
+  const modal = el('div', 'cv-sub-modal');
+
+  const head = el('div', 'cv-row');
+  head.style.justifyContent = 'space-between';
+  const titleEl = el('div', '', isEdit ? `编辑自定义模板 · ${tpl.name}` : '新建自定义建档模板');
+  titleEl.style.cssText = 'font-size:14px;font-weight:700;color:#0369a1;';
+  const closeBtn = el('button', 'cv-btn cv-btn-sm', '取消');
+  closeBtn.type = 'button';
+  closeBtn.addEventListener('click', () => closeSubModal());
+  head.append(titleEl, closeBtn);
+  modal.appendChild(head);
+
+  const quickRow = el('div', 'cv-row');
+  const fillNsfwBtn = el('button', 'cv-btn cv-btn-sm', '填入色情后宫模板底稿');
+  fillNsfwBtn.type = 'button';
+  const fillGenBtn = el('button', 'cv-btn cv-btn-sm', '填入通用防OOC模板底稿');
+  fillGenBtn.type = 'button';
+  quickRow.append(fillNsfwBtn, fillGenBtn);
+  modal.appendChild(quickRow);
+
+  const specs = [
+    { key: 'name', label: '模板名称（必填）', type: 'input', ph: '例如：奇幻冒险战斗模板 / 现代校园恋爱模板' },
+    {
+      key: 'promptRules',
+      label: '自定义总提示词 / 写作风格规范（AI 手动建档、更新与自动建档协议都会严格遵守）',
+      type: 'textarea',
+      ph: '写下你对 AI 的专门要求，例如：着重描写战斗流派、武器属性、弱点与阵营立场；保持冷峻写实文风……'
+    },
+    { key: 'lookHint', label: '外貌字段 (look) 生成提示语', type: 'textarea' },
+    { key: 'personaHint', label: '性格字段 (persona) 生成提示语', type: 'textarea' },
+    { key: 'q1Hint', label: '语料① (q1) 生成提示语', type: 'input' },
+    { key: 'q2Label', label: '语料② 字段名称（显示在编辑页与世界书）', type: 'input' },
+    { key: 'q2Hint', label: '语料② (q2) 生成提示语', type: 'input' },
+    { key: 'q3Label', label: '语料③ 字段名称（显示在编辑页与世界书）', type: 'input' },
+    { key: 'q3Hint', label: '语料③ (q3) 生成提示语', type: 'input' },
+    { key: 'extraLabel', label: '扩展字段名称（显示在编辑页）', type: 'input' },
+    { key: 'extraHint', label: '扩展字段 (extra) 生成提示语', type: 'textarea' },
+    { key: 'wbExtraSection', label: '世界书末段一级分组名（YAML 键）', type: 'input' },
+    { key: 'wbExtraKey', label: '世界书末段子字段名（YAML 键）', type: 'input' }
+  ];
+
+  const ctrls = {};
+  for (const s of specs) {
+    const w = el('label', 'cv-field');
+    w.appendChild(el('span', '', s.label));
+    const c = s.type === 'textarea' ? el('textarea', 'cv-textarea') : el('input', 'cv-input');
+    if (s.type !== 'textarea') c.type = 'text';
+    if (s.key === 'promptRules') c.style.minHeight = '86px';
+    c.value = tpl[s.key] || '';
+    c.placeholder = s.ph || '';
+    w.appendChild(c);
+    modal.appendChild(w);
+    ctrls[s.key] = c;
+  }
+
+  const fillFrom = (src) => {
+    for (const k of Object.keys(ctrls)) {
+      if (k === 'name' && ctrls.name.value.trim()) continue;
+      if (src[k] !== undefined) ctrls[k].value = k === 'name' ? `${src.name} - 自定义` : src[k];
+    }
+  };
+  fillNsfwBtn.addEventListener('click', () => fillFrom(BUILTIN_TEMPLATES.nsfw_harem));
+  fillGenBtn.addEventListener('click', () => fillFrom(BUILTIN_TEMPLATES.general_rp));
+
+  const foot = el('div', 'cv-row');
+  foot.style.justifyContent = 'flex-end';
+  const saveBtn = el('button', 'cv-btn cv-btn-primary', '保存自定义模板');
+  saveBtn.type = 'button';
+  saveBtn.addEventListener('click', async () => {
+    const payload = { id: tpl.id };
+    for (const k of Object.keys(ctrls)) payload[k] = ctrls[k].value.trim();
+    if (!payload.name) {
+      showToast('模板名称不能为空', 'error');
+      ctrls.name.focus();
+      return;
+    }
+    const saved = upsertCustomTemplate(payload);
+    closeSubModal();
+    showToast(`已保存自定义模板「${saved.name}」`, 'success', { logAction: '保存自定义模板' });
+    const s = getStore();
+    if (s.defaultTemplate === saved.id && s.autoBindProtocolWorldbook && hasWorldbookWriteCapability()) {
+      await syncProtocolEntryToChatWorldbook(saved.id).catch(() => {});
+    }
+    if (typeof onSaved === 'function') onSaved(saved);
+  });
+  foot.appendChild(saveBtn);
+  modal.appendChild(foot);
+
+  overlay.addEventListener('click', (ev) => {
+    if (ev.target === overlay) closeSubModal();
+  });
+  overlay.appendChild(modal);
+  document.body.appendChild(overlay);
 }
 
 // ========================
@@ -935,7 +1149,7 @@ export function openVaultModal(initialTab = 'library') {
 
   const header = el('div', 'cv-header');
   const titleWrap = el('div', 'cv-title');
-  titleWrap.append(el('span', '', '万界角色档案库'), el('span', 'cv-badge-ver', 'v1.4.5 独立版'));
+  titleWrap.append(el('span', '', '万界角色档案库'), el('span', 'cv-badge-ver', 'v1.5.0 独立版'));
   const closeBtn = el('button', 'cv-btn cv-btn-sm', '关闭');
   closeBtn.type = 'button';
   header.append(titleWrap, closeBtn);
@@ -1061,7 +1275,22 @@ export function openVaultModal(initialTab = 'library') {
       renderBodyOnly();
     });
 
-    subRow.append(onlySyncedWrap, newBtn, batchSyncBtn, batchManageBtn);
+    const storeNow = getStore();
+    const isCompact = storeNow.libraryViewMode === 'compact';
+    const viewToggleBtn = el(
+      'button',
+      `cv-btn cv-btn-sm ${isCompact ? 'cv-btn-primary' : 'cv-btn-info'}`,
+      isCompact ? '切回卡片视图' : '紧凑横栏视图'
+    );
+    viewToggleBtn.type = 'button';
+    viewToggleBtn.addEventListener('click', () => {
+      const s = getStore();
+      s.libraryViewMode = s.libraryViewMode === 'compact' ? 'card' : 'compact';
+      saveStore(s);
+      renderBodyOnly();
+    });
+
+    subRow.append(onlySyncedWrap, viewToggleBtn, newBtn, batchSyncBtn, batchManageBtn);
     toolbar.append(topRow, subRow);
 
     if (batchSelectMode) {
@@ -1119,18 +1348,37 @@ export function openVaultModal(initialTab = 'library') {
       saveAllDraftBtn.addEventListener('click', async () => {
         await runWithStatus(`一键入库 ${pendingList.length} 份待验收草稿`, async () => {
           let ok = 0;
+          const needPic = [];
+          const storeCfg = getStore();
           for (const item of pendingList) {
             const ex = findRecordByName(item.draft.name);
             const { record } = upsertRecord({ ...item.draft, id: ex?.id }, { pushHistory: true });
             if (hasWorldbookWriteCapability()) {
               await syncRecordToChatWorldbook(record).catch(() => {});
             }
+            if (storeCfg.autoFetchPortrait && !record.portraitMeta) needPic.push(record);
             ok++;
           }
           clearAllPendingDrafts();
           refreshBadgesSavedState((nm) => Boolean(findRecordByName(nm)) && !findPendingDraftByName(nm));
-          showToast(`已一键入库 ${ok} 份角色草稿并同步当前聊天世界书`, 'success', { logAction: '待验收草稿一键入库' });
+          showToast(
+            `已一键入库 ${ok} 份角色草稿并同步当前聊天世界书${needPic.length ? '（后台自动抓立绘中）' : ''}`,
+            'success',
+            { logAction: '待验收草稿一键入库' }
+          );
           renderAll();
+          if (needPic.length) {
+            (async () => {
+              let picOk = 0;
+              for (const r of needPic) {
+                if (await tryAutoFetchPortraitForRecord(r)) picOk++;
+              }
+              if (picOk > 0) {
+                showToast(`已自动为 ${picOk} 名新入库角色抓取并压缩立绘`, 'info');
+                if (activeRefresh) activeRefresh();
+              }
+            })();
+          }
         });
       });
       const clrAllDraftBtn = el('button', 'cv-btn cv-btn-sm', '清空待验收');
@@ -1178,8 +1426,17 @@ export function openVaultModal(initialTab = 'library') {
             }
             removePendingDraftByName(record.name);
             refreshBadgesSavedState((nm) => Boolean(findRecordByName(nm)) && !findPendingDraftByName(nm));
-            showToast(`已入库「${record.name}」`, 'success', { logAction: '草稿直接入库' });
+            const shouldPic = getStore().autoFetchPortrait && !record.portraitMeta;
+            showToast(`已入库「${record.name}」${shouldPic ? '（正在自动抓取立绘）' : ''}`, 'success', { logAction: '草稿直接入库' });
             renderAll();
+            if (shouldPic) {
+              tryAutoFetchPortraitForRecord(record).then((ok) => {
+                if (ok) {
+                  showToast(`已为「${record.name}」自动抓取并压缩立绘`, 'info');
+                  if (activeRefresh) activeRefresh();
+                }
+              });
+            }
           });
         });
         const ignD = el('button', 'cv-btn cv-btn-sm', '忽略');
@@ -1203,8 +1460,114 @@ export function openVaultModal(initialTab = 'library') {
       return;
     }
 
-    const grid = el('div', 'cv-grid');
+    const grid = el('div', isCompact ? 'cv-compact-list' : 'cv-grid');
     for (const rec of filtered) {
+      const isSynced = syncedNames.has(rec.name);
+
+      if (isCompact) {
+        const row = el('div', 'cv-compact-row');
+        if (batchSelectMode) {
+          const chk = document.createElement('input');
+          chk.type = 'checkbox';
+          chk.className = 'cv-char-check';
+          chk.checked = selectedIds.has(rec.id);
+          chk.addEventListener('change', () => {
+            if (chk.checked) selectedIds.add(rec.id);
+            else selectedIds.delete(rec.id);
+            renderBodyOnly();
+          });
+          row.appendChild(chk);
+        }
+
+        const miniAv = el('div', 'cv-mini-avatar', rec.name.slice(0, 1));
+        miniAv.title = '点击大图鉴赏（看原图）或设置立绘';
+        let thumbSrc = '';
+        let originSrc = '';
+        miniAv.addEventListener('click', () => {
+          if (originSrc || thumbSrc) {
+            openPortraitLightbox({
+              src: originSrc || thumbSrc,
+              fallbackSrc: thumbSrc,
+              caption: `${rec.name}${rec.work ? ` · ${rec.work}` : ''}`,
+              actionLabel: '更换 / 重搜立绘',
+              onAction: () => openPortraitModal(rec, () => renderAll())
+            });
+          } else {
+            openPortraitModal(rec, () => renderAll());
+          }
+        });
+        const isUrlMode = rec.portraitMeta?.mode === 'url' && Boolean(rec.portraitMeta?.url);
+        (isUrlMode ? Promise.resolve(null) : getPortrait(rec.id)).then((p) => {
+          const u = p?.dataUrl || (isUrlMode ? rec.portraitMeta.url : '');
+          if (!u) return;
+          thumbSrc = u;
+          originSrc = rec.portraitMeta?.originUrl || u;
+          miniAv.textContent = '';
+          const im = document.createElement('img');
+          if (isUrlMode) im.referrerPolicy = 'no-referrer';
+          im.src = u;
+          im.alt = rec.name;
+          miniAv.appendChild(im);
+        });
+
+        const info = el('div', 'cv-compact-info');
+        const nameSpan = el('span', 'cv-compact-name', rec.name);
+        info.appendChild(nameSpan);
+        if (rec.work) info.appendChild(el('span', 'cv-pill', rec.work));
+        if (isSynced) info.appendChild(el('span', 'cv-pill cv-pill-sync', '已同步'));
+
+        const cActs = el('div', 'cv-compact-acts');
+        const syncBtn = el('button', `cv-btn cv-btn-xs ${isSynced ? 'cv-btn-warn' : 'cv-btn-success'}`, isSynced ? '移出' : '同步');
+        syncBtn.type = 'button';
+        syncBtn.disabled = !hasWorldbookWriteCapability();
+        syncBtn.addEventListener('click', async () => {
+          syncBtn.disabled = true;
+          try {
+            await runWithStatus(`${isSynced ? '移出' : '同步'}「${rec.name}」`, async () => {
+              if (isSynced) {
+                await unsyncRecordFromChatWorldbook(rec.name);
+                showToast(`已将「${rec.name}」移出当前聊天世界书`, 'info', { logAction: '移出聊天世界书' });
+              } else {
+                await syncRecordToChatWorldbook(rec);
+                showToast(`已将「${rec.name}」同步为当前聊天绿灯条目`, 'success', { logAction: '同步聊天世界书' });
+              }
+              renderAll();
+            });
+          } catch (_) {
+            syncBtn.disabled = false;
+          }
+        });
+        const updBtn = el('button', 'cv-btn cv-btn-xs cv-btn-info', '更新');
+        updBtn.type = 'button';
+        updBtn.addEventListener('click', () => openAiUpdateOptionsModal(rec));
+        const picBtn = el('button', 'cv-btn cv-btn-xs', '图');
+        picBtn.type = 'button';
+        picBtn.title = '立绘管理';
+        picBtn.addEventListener('click', () => openPortraitModal(rec, () => renderAll()));
+        const edBtn = el('button', 'cv-btn cv-btn-xs', '编');
+        edBtn.type = 'button';
+        edBtn.title = '编辑档案';
+        edBtn.addEventListener('click', () => openEditorModal(rec));
+        const dlBtn = el('button', 'cv-btn cv-btn-xs cv-btn-danger', '删');
+        dlBtn.type = 'button';
+        dlBtn.addEventListener('click', async () => {
+          if (!window.confirm(`确认删除「${rec.name}」并同步清除其本地立绘和当前聊天世界书对应条目吗？`)) return;
+          await runWithStatus(`删除角色「${rec.name}」`, async () => {
+            await deleteRecord(rec.id);
+            const removedWb = await unsyncRecordFromChatWorldbook(rec.name).catch(() => false);
+            showToast(`已删除「${rec.name}」${removedWb ? '并同步删除聊天世界书对应条目' : ''}`, 'info', {
+              logAction: '删除角色档案'
+            });
+            renderAll();
+          });
+        });
+
+        cActs.append(syncBtn, updBtn, picBtn, edBtn, dlBtn);
+        row.append(miniAv, info, cActs);
+        grid.appendChild(row);
+        continue;
+      }
+
       const card = el('div', 'cv-char-card');
       const top = el('div', 'cv-char-top');
 
@@ -1281,7 +1644,6 @@ export function openVaultModal(initialTab = 'library') {
       const acts = el('div', 'cv-row');
       acts.style.gap = '5px';
 
-      const isSynced = syncedNames.has(rec.name);
       const syncBtn = el('button', `cv-btn cv-btn-sm ${isSynced ? 'cv-btn-warn' : 'cv-btn-success'}`, isSynced ? '移出本聊' : '同步本聊');
       syncBtn.type = 'button';
       syncBtn.disabled = !hasWorldbookWriteCapability();
@@ -1305,7 +1667,7 @@ export function openVaultModal(initialTab = 'library') {
 
       const aiUpdBtn = el('button', 'cv-btn cv-btn-sm cv-btn-info', 'AI更新');
       aiUpdBtn.type = 'button';
-      aiUpdBtn.addEventListener('click', () => triggerAiProfileFlow({ name: rec.name, work: rec.work, existing: rec }));
+      aiUpdBtn.addEventListener('click', () => openAiUpdateOptionsModal(rec));
 
       const picBtn = el('button', 'cv-btn cv-btn-sm', '立绘');
       picBtn.type = 'button';
@@ -1841,9 +2203,11 @@ export function openVaultModal(initialTab = 'library') {
     modeSel.value = store.archiveMode || 'review';
 
     const tplSel = el('select', 'cv-select');
-    tplSel.appendChild(new Option('色情后宫 / 唤灵专用模板（含羞耻/失神语料与敏感带）', 'nsfw_harem'));
-    tplSel.appendChild(new Option('通用防 OOC 角色模板（适用所有题材角色卡）', 'general_rp'));
-    tplSel.value = store.defaultTemplate || 'nsfw_harem';
+    const allTemplates = listAllTemplates();
+    for (const t of allTemplates) {
+      tplSel.appendChild(new Option(t.builtin ? t.name : `[自定义] ${t.name}`, t.id));
+    }
+    tplSel.value = allTemplates.some((t) => t.id === store.defaultTemplate) ? store.defaultTemplate : 'nsfw_harem';
 
     const sideSel = el('select', 'cv-select');
     sideSel.appendChild(new Option('极轻 240px（约 10～18 KB/张）', '240'));
@@ -1908,6 +2272,69 @@ export function openVaultModal(initialTab = 'library') {
 
     prefCard.append(pf1, pf2, pf3, pf4, tAutoProto.w, protoRow, tDelWbPrompt.w, tAutoPic.w, tAutoSync.w, tFab.w);
     body.appendChild(prefCard);
+
+    // --- Custom Templates Manager Card ---
+    const tplCard = el('div', 'cv-card');
+    const tplHead = el('div', 'cv-row');
+    tplHead.style.justifyContent = 'space-between';
+    tplHead.appendChild(el('div', '', '建档模板管理（可自由撰写提示词制作自定义模板，随备份 JSON 一并导出）'));
+    const addTplBtn = el('button', 'cv-btn cv-btn-primary cv-btn-sm', '+ 新建自定义模板');
+    addTplBtn.type = 'button';
+    addTplBtn.addEventListener('click', () => openTemplateEditorModal(null, () => renderBodyOnly()));
+    tplHead.appendChild(addTplBtn);
+    tplCard.appendChild(tplHead);
+
+    for (const t of allTemplates) {
+      const tRow = el('div', 'cv-row');
+      tRow.style.cssText = 'justify-content:space-between;padding-top:6px;border-top:1px dashed #e2e8f0;';
+      const tInfo = el('div', '');
+      tInfo.style.cssText = 'flex:1;min-width:140px;';
+      const tTitle = el('div', '', `${t.builtin ? '[内置] ' : '[自定义] '}${t.name}${store.defaultTemplate === t.id ? ' ★当前默认' : ''}`);
+      tTitle.style.cssText = 'font-size:12.5px;font-weight:700;color:#0f172a;';
+      const tDesc = el('div', 'cv-muted', (t.promptRules || '默认模板规范').slice(0, 72));
+      tInfo.append(tTitle, tDesc);
+
+      const tActs = el('div', 'cv-row');
+      if (store.defaultTemplate !== t.id) {
+        const useTBtn = el('button', 'cv-btn cv-btn-xs cv-btn-success', '设为默认');
+        useTBtn.type = 'button';
+        useTBtn.addEventListener('click', async () => {
+          const s = getStore();
+          s.defaultTemplate = t.id;
+          saveStore(s);
+          if (s.autoBindProtocolWorldbook && hasWorldbookWriteCapability()) {
+            await syncProtocolEntryToChatWorldbook(t.id).catch(() => {});
+          }
+          showToast(`已切换默认模板为「${t.name}」并同步自动建档协议`, 'success', { logAction: '切换默认模板' });
+          renderBodyOnly();
+        });
+        tActs.appendChild(useTBtn);
+      }
+
+      if (t.builtin) {
+        const copyTBtn = el('button', 'cv-btn cv-btn-xs cv-btn-info', '复制定制');
+        copyTBtn.type = 'button';
+        copyTBtn.addEventListener('click', () => openTemplateEditorModal({ ...t, id: '', builtin: false }, () => renderBodyOnly()));
+        tActs.appendChild(copyTBtn);
+      } else {
+        const editTBtn = el('button', 'cv-btn cv-btn-xs cv-btn-info', '编辑');
+        editTBtn.type = 'button';
+        editTBtn.addEventListener('click', () => openTemplateEditorModal(t, () => renderBodyOnly()));
+        const delTBtn = el('button', 'cv-btn cv-btn-xs cv-btn-danger', '删');
+        delTBtn.type = 'button';
+        delTBtn.addEventListener('click', () => {
+          if (!window.confirm(`确认删除自定义模板「${t.name}」吗？`)) return;
+          deleteCustomTemplate(t.id);
+          showToast(`已删除自定义模板「${t.name}」`, 'info', { logAction: '删除自定义模板' });
+          renderBodyOnly();
+        });
+        tActs.append(editTBtn, delTBtn);
+      }
+
+      tRow.append(tInfo, tActs);
+      tplCard.appendChild(tRow);
+    }
+    body.appendChild(tplCard);
 
     // --- Floating Ball Customization Card (Real-time Preview + Live Update) ---
     const fabCard = el('div', 'cv-card');
