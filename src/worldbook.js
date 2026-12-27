@@ -1,4 +1,11 @@
-import { formatRecordToWorldbookXmlYaml, getSTContext, listRecords, recordChatWorldbookBinding } from './storage.js';
+import {
+  formatRecordToWorldbookXmlYaml,
+  getSTContext,
+  listRecords,
+  muteCharacterInChat,
+  recordChatWorldbookBinding,
+  unmuteCharacterInChat
+} from './storage.js';
 import { PROTOCOL_ENTRY_NAME, buildProtocolWorldbookContent } from './protocol.js';
 
 const SOURCE_TAG = 'st-character-vault';
@@ -183,6 +190,8 @@ export async function syncRecordToChatWorldbook(record) {
   const wbName = await th.getOrCreateChatWorldbook('current');
   if (!wbName) throw new Error('无法获取或创建当前聊天世界书');
   trackCurrentChatBinding(wbName);
+  const curChatId = getSTContext()?.chatId || '';
+  if (curChatId && record?.name) unmuteCharacterInChat(curChatId, record.name);
 
   const selectiveType = await detectSelectiveType(th);
   const entryTitle = `角色:${record.name}`;
@@ -254,13 +263,17 @@ export async function syncRecordToChatWorldbook(record) {
 }
 
 export async function unsyncRecordFromChatWorldbook(name) {
+  const cleanName = String(name || '').trim();
+  const curChatId = getSTContext()?.chatId || '';
+  if (curChatId && cleanName) muteCharacterInChat(curChatId, cleanName);
+
   const th = getTavernHelper();
   if (!th.getChatWorldbookName || !th.deleteWorldbookEntries) {
     return false;
   }
   const wbName = th.getChatWorldbookName('current');
   if (!wbName) return false;
-  const entryTitle = `角色:${String(name || '').trim()}`;
+  const entryTitle = `角色:${cleanName}`;
   const res = await th.deleteWorldbookEntries(wbName, (e) => e?.name === entryTitle, { render: 'immediate' });
   return Boolean(res?.deleted_entries?.length);
 }

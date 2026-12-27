@@ -21,6 +21,7 @@ import {
   getStore,
   getTemplateSpec,
   hasAnyBindingRules,
+  isCharacterMutedInChat,
   isTargetBound,
   listAllTemplates,
   listHostCharacters,
@@ -1161,7 +1162,7 @@ export function openVaultModal(initialTab = 'library') {
   const masterBadge = el('span', 'cv-badge-ver', '');
   const updateHeaderState = () => {
     const enabled = getStore().pluginEnabled !== false;
-    masterBadge.textContent = enabled ? 'v1.6.2 独立版' : 'v1.6.2 · 总开关已关';
+    masterBadge.textContent = enabled ? 'v1.6.3 独立版' : 'v1.6.3 · 总开关已关';
     masterBadge.style.background = enabled ? 'rgba(255, 255, 255, 0.2)' : 'rgba(244, 63, 94, 0.85)';
   };
   titleWrap.append(el('span', '', '万界角色档案库'), masterBadge);
@@ -1491,9 +1492,11 @@ export function openVaultModal(initialTab = 'library') {
       return;
     }
 
+    const curChatIdForMute = getSTContext()?.chatId || '';
     const grid = el('div', isCompact ? 'cv-compact-list' : 'cv-grid');
     for (const rec of filtered) {
       const isSynced = syncedNames.has(rec.name);
+      const isMutedHere = !isSynced && isCharacterMutedInChat(curChatIdForMute, rec.name);
 
       if (isCompact) {
         const row = el('div', 'cv-compact-row');
@@ -1546,6 +1549,7 @@ export function openVaultModal(initialTab = 'library') {
         info.appendChild(nameSpan);
         if (rec.work) info.appendChild(el('span', 'cv-pill', rec.work));
         if (isSynced) info.appendChild(el('span', 'cv-pill cv-pill-sync', '已同步'));
+        else if (isMutedHere) info.appendChild(el('span', 'cv-pill', '本聊已排除'));
 
         const cActs = el('div', 'cv-compact-acts');
         const syncBtn = el('button', `cv-btn cv-btn-xs ${isSynced ? 'cv-btn-warn' : 'cv-btn-success'}`, isSynced ? '移出' : '同步');
@@ -1662,6 +1666,7 @@ export function openVaultModal(initialTab = 'library') {
       pills.style.gap = '4px';
       if (rec.work) pills.appendChild(el('span', 'cv-pill', rec.work));
       if (syncedNames.has(rec.name)) pills.appendChild(el('span', 'cv-pill cv-pill-sync', '本聊已启用'));
+      else if (isMutedHere) pills.appendChild(el('span', 'cv-pill', '本聊已排除'));
       for (const tg of (rec.tags || []).slice(0, 3)) pills.appendChild(el('span', 'cv-pill', tg));
       meta.appendChild(pills);
 

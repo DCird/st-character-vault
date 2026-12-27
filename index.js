@@ -1,4 +1,5 @@
 import {
+  clearMutedForChat,
   countOtherBindingsUsingWorldbook,
   evaluateBindingForCurrentChat,
   findPendingDraftByName,
@@ -6,6 +7,7 @@ import {
   getChatWorldbookBinding,
   getSTContext,
   getStore,
+  isCharacterMutedInChat,
   listRecords,
   normalizeChatKey,
   recordChatWorldbookBinding,
@@ -122,6 +124,7 @@ async function handleChatDeletedPrompt(deletedChatArg) {
   const rawArg = typeof deletedChatArg === 'string' ? deletedChatArg : (deletedChatArg?.chatId || deletedChatArg?.file_name || '');
   const deletedKey = normalizeChatKey(rawArg) || lastActiveChat.chatId;
   if (!deletedKey) return;
+  clearMutedForChat(deletedKey);
 
   const saved = getChatWorldbookBinding(deletedKey);
   const wbName =
@@ -276,10 +279,12 @@ async function handleAutoArchiveFromLatestReply() {
     const existing = findRecordByName(blk.draft.name);
 
     // Hard anti-duplicate guard: if AI emitted <cv_archive_new> for an ALREADY archived character,
-    // NEVER overwrite or pop a redundant modal — reuse the polished existing Vault archive & sync to current chat!
+    // NEVER overwrite or pop a redundant modal — reuse the polished existing Vault archive (unless muted in this chat)!
     if (blk.mode === 'new' && existing) {
+      const curChatId = ctx.chatId || '';
+      const isMuted = isCharacterMutedInChat(curChatId, existing.name);
       let newlySynced = false;
-      if (hasWorldbookWriteCapability()) {
+      if (!isMuted && hasWorldbookWriteCapability()) {
         try {
           const syncedSet = await getSyncedNameSet();
           if (!syncedSet.has(existing.name)) {
@@ -293,14 +298,20 @@ async function handleAutoArchiveFromLatestReply() {
       addLog(
         'info',
         `已拦截重复建档「${existing.name}」`,
-        newlySynced ? '主档案库已有该角色，已直接复用原档并同步至当前聊天世界书' : '主档案库已有该角色且本聊已启用，已跳过重复建档'
+        isMuted
+          ? '该角色已在本聊手动移出，尊重你的排除设置，未自动同步也未重复建档'
+          : newlySynced
+            ? '主档案库已有该角色，已直接复用原档并同步至当前聊天世界书'
+            : '主档案库已有该角色且本聊已启用，已跳过重复建档'
       );
-      showToast(
-        newlySynced
-          ? `✦ 已复用主库现成档案「${existing.name}」并同步本聊（跳过重复建档）`
-          : `✦ 「${existing.name}」已在主档案库中，已自动跳过重复建档`,
-        'info'
-      );
+      if (!isMuted) {
+        showToast(
+          newlySynced
+            ? `✦ 已复用主库现成档案「${existing.name}」并同步本聊（跳过重复建档）`
+            : `✦ 「${existing.name}」已在主档案库中，已自动跳过重复建档`,
+          'info'
+        );
+      }
       refreshBadgesSavedState(isCharacterSavedInVault);
       continue;
     }
@@ -370,6 +381,7 @@ async function handleAutoSyncOnMessage() {
     .join('\n');
   if (!recentText) return;
 
+  const curChatId = ctx?.chatId || '';
   const recentLower = recentText.toLowerCase();
   const synced = await getSyncedNameSet();
   const records = listRecords();
@@ -377,6 +389,7 @@ async function handleAutoSyncOnMessage() {
 
   for (const rec of records) {
     if (synced.has(rec.name)) continue;
+    if (isCharacterMutedInChat(curChatId, rec.name)) continue;
     const keys = Array.isArray(rec.keys) && rec.keys.length ? rec.keys : [rec.name];
     if (keys.some((k) => k && recentLower.includes(String(k).toLowerCase()))) {
       try {

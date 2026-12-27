@@ -84,7 +84,8 @@ export const DEFAULT_SETTINGS = {
   boundChats: {}, // normalizedChatId -> { chatId, charAvatar, charName, boundAt }
   records: {}, // id -> CharacterRecord
   pendingDrafts: [], // [{ mode, draft, chatId, floor, savedAt }]
-  chatWorldbookBindings: {} // normalizedChatId -> { wbName, charName, updatedAt }
+  chatWorldbookBindings: {}, // normalizedChatId -> { wbName, charName, updatedAt }
+  mutedInChats: {} // normalizedChatId -> string[] (characters manually unsynced in this chat)
 };
 
 export function getSTContext() {
@@ -204,6 +205,57 @@ export function countOtherBindingsUsingWorldbook(wbName, excludeChatId = '') {
     if (k !== excludeKey && info?.wbName === targetWb) count++;
   }
   return count;
+}
+
+export function muteCharacterInChat(chatId, name) {
+  const cid = normalizeChatKey(chatId);
+  const cleanName = String(name || '').trim();
+  if (!cid || !cleanName) return;
+  const store = getStore();
+  if (!store.mutedInChats || typeof store.mutedInChats !== 'object') store.mutedInChats = {};
+  const list = Array.isArray(store.mutedInChats[cid]) ? store.mutedInChats[cid] : [];
+  if (!list.some((x) => String(x).toLowerCase() === cleanName.toLowerCase())) {
+    store.mutedInChats[cid] = [...list, cleanName];
+    const keys = Object.keys(store.mutedInChats);
+    if (keys.length > 200) {
+      for (const oldKey of keys.slice(0, keys.length - 200)) delete store.mutedInChats[oldKey];
+    }
+    saveStore(store);
+  }
+}
+
+export function unmuteCharacterInChat(chatId, name) {
+  const cid = normalizeChatKey(chatId);
+  const cleanName = String(name || '').trim().toLowerCase();
+  if (!cid || !cleanName) return;
+  const store = getStore();
+  const list = store.mutedInChats?.[cid];
+  if (!Array.isArray(list) || !list.length) return;
+  const next = list.filter((x) => String(x).toLowerCase() !== cleanName);
+  if (next.length !== list.length) {
+    if (next.length) store.mutedInChats[cid] = next;
+    else delete store.mutedInChats[cid];
+    saveStore(store);
+  }
+}
+
+export function isCharacterMutedInChat(chatId, name) {
+  const cid = normalizeChatKey(chatId);
+  const cleanName = String(name || '').trim().toLowerCase();
+  if (!cid || !cleanName) return false;
+  const list = getStore().mutedInChats?.[cid];
+  if (!Array.isArray(list)) return false;
+  return list.some((x) => String(x).toLowerCase() === cleanName);
+}
+
+export function clearMutedForChat(chatId) {
+  const cid = normalizeChatKey(chatId);
+  if (!cid) return;
+  const store = getStore();
+  if (store.mutedInChats && store.mutedInChats[cid]) {
+    delete store.mutedInChats[cid];
+    saveStore(store);
+  }
 }
 
 export function listPendingDrafts() {
