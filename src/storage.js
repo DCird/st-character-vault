@@ -79,6 +79,8 @@ export const DEFAULT_SETTINGS = {
     temperature: 0.5,
     maxTokens: 2000
   },
+  activeApiPresetId: '', // currently active API preset id
+  apiPresets: {}, // presetId -> ApiPresetSpec
   customTemplates: {}, // tplId -> CustomTemplateSpec
   boundCharacters: {}, // avatarKey -> { avatar, name, boundAt }
   boundChats: {}, // normalizedChatId -> { chatId, charAvatar, charName, boundAt }
@@ -572,6 +574,107 @@ export function deleteCustomTemplate(tplId) {
   delete store.customTemplates[id];
   if (store.defaultTemplate === id) {
     store.defaultTemplate = 'nsfw_harem';
+  }
+  saveStore(store);
+  return true;
+}
+
+// ========================
+// Multi-API Preset Manager (Local Settings Only — Never Exported in Backups!)
+// ========================
+export function normalizeApiConfig(raw = {}) {
+  const provider = raw?.provider === 'host' ? 'host' : 'custom';
+  const baseUrl = String(raw?.baseUrl || '').trim();
+  const apiKey = String(raw?.apiKey || '').trim();
+  const model = String(raw?.model || '').trim();
+
+  const tempRaw = raw?.temperature;
+  const tempNum =
+    tempRaw !== '' && tempRaw !== null && tempRaw !== undefined && Number.isFinite(Number(tempRaw))
+      ? Number(tempRaw)
+      : 0.5;
+  const temperature = Math.min(2, Math.max(0, Math.round(tempNum * 100) / 100));
+
+  const tokRaw = raw?.maxTokens;
+  const tokNum =
+    tokRaw !== '' && tokRaw !== null && tokRaw !== undefined && Number.isFinite(Number(tokRaw))
+      ? Math.round(Number(tokRaw))
+      : 2000;
+  const maxTokens = Math.min(32000, Math.max(200, tokNum));
+
+  return { provider, baseUrl, apiKey, model, temperature, maxTokens };
+}
+
+export function listApiPresets() {
+  const store = getStore();
+  return Object.values(store.apiPresets || {})
+    .filter((p) => p && p.id && p.name)
+    .sort((a, b) => (a.createdAt || a.updatedAt || 0) - (b.createdAt || b.updatedAt || 0));
+}
+
+export function getActiveApiPreset() {
+  const store = getStore();
+  const id = String(store.activeApiPresetId || '').trim();
+  if (!id) return null;
+  const p = store.apiPresets?.[id];
+  return p && p.id && p.name ? p : null;
+}
+
+export function saveApiPreset(input = {}) {
+  const name = String(input?.name || '').trim();
+  if (!name) throw new Error('预设名称不能为空');
+
+  const store = getStore();
+  if (!store.apiPresets || typeof store.apiPresets !== 'object') {
+    store.apiPresets = {};
+  }
+
+  const reqId = String(input?.id || '').trim();
+  const existing = reqId && store.apiPresets[reqId] ? store.apiPresets[reqId] : null;
+  const id = existing
+    ? existing.id
+    : 'ap_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 6);
+  const now = Date.now();
+  const cfg = normalizeApiConfig(input);
+
+  const preset = {
+    id,
+    name,
+    ...cfg,
+    createdAt: existing?.createdAt || now,
+    updatedAt: now
+  };
+
+  store.apiPresets[id] = preset;
+  store.activeApiPresetId = id;
+  store.api = { ...cfg };
+  saveStore(store);
+  return { preset, isUpdate: Boolean(existing) };
+}
+
+export function switchApiPreset(presetId) {
+  const id = String(presetId || '').trim();
+  if (!id) return null;
+  const store = getStore();
+  const preset = store.apiPresets?.[id];
+  if (!preset || !preset.id) return null;
+
+  const cfg = normalizeApiConfig(preset);
+  store.activeApiPresetId = id;
+  store.api = { ...cfg };
+  saveStore(store);
+  return { ...preset, ...cfg };
+}
+
+export function deleteApiPreset(presetId) {
+  const id = String(presetId || '').trim();
+  if (!id) return false;
+  const store = getStore();
+  if (!store.apiPresets?.[id]) return false;
+
+  delete store.apiPresets[id];
+  if (store.activeApiPresetId === id) {
+    store.activeApiPresetId = '';
   }
   saveStore(store);
   return true;

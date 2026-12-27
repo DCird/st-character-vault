@@ -377,6 +377,21 @@
   gap: 8px;
 }
 
+.cv-preset-box {
+  box-sizing: border-box;
+  background: #f8fafc;
+  border: 1px solid #cbd5e1;
+  border-radius: 10px;
+  padding: 9px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.cv-preset-pills {
+  gap: 5px;
+}
+
 .cv-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));

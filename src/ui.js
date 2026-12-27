@@ -5,6 +5,7 @@ import {
   cleanupOrphanPortraits,
   clearAllPendingDrafts,
   compressImageToDataUrl,
+  deleteApiPreset,
   deleteCustomTemplate,
   deletePortrait,
   deleteRecord,
@@ -14,6 +15,7 @@ import {
   fetchCharacterChatsList,
   findPendingDraftByName,
   findRecordByName,
+  getActiveApiPreset,
   getCurrentHostTarget,
   getPortrait,
   getPortraitStorageStats,
@@ -24,15 +26,19 @@ import {
   isCharacterMutedInChat,
   isTargetBound,
   listAllTemplates,
+  listApiPresets,
   listHostCharacters,
   listPendingDrafts,
   listRecords,
+  normalizeApiConfig,
   putPortrait,
   removePendingDraftByName,
   rollbackRecord,
+  saveApiPreset,
   savePendingDraft,
   saveStore,
   setPluginEnabled,
+  switchApiPreset,
   toggleCharacterBinding,
   toggleChatBinding,
   upsertCustomTemplate,
@@ -1168,7 +1174,7 @@ export function openVaultModal(initialTab = 'library') {
   const masterBadge = el('span', 'cv-badge-ver', '');
   const updateHeaderState = () => {
     const enabled = getStore().pluginEnabled !== false;
-    masterBadge.textContent = enabled ? 'v1.6.4 独立版' : 'v1.6.4 · 总开关已关';
+    masterBadge.textContent = enabled ? 'v1.6.5 独立版' : 'v1.6.5 · 总开关已关';
     masterBadge.style.background = enabled ? 'rgba(255, 255, 255, 0.2)' : 'rgba(244, 63, 94, 0.85)';
   };
   titleWrap.append(el('span', '', '万界角色档案库'), masterBadge);
@@ -2182,9 +2188,46 @@ export function openVaultModal(initialTab = 'library') {
   const renderSettingsTab = () => {
     const store = getStore();
     const api = store.api;
+    const initialActivePreset = getActiveApiPreset();
+    let editingPresetId = initialActivePreset?.id || '';
 
     const apiCard = el('div', 'cv-card');
-    apiCard.appendChild(el('div', '', '建档推理接口配置（支持自定义 OpenAI 兼容副模型，或回退酒馆主模型）'));
+    apiCard.appendChild(el('div', '', '建档推理接口配置（支持多预设一键切换，可配多个中转站/副模型或酒馆主模型）'));
+
+    // --- Multi-API Preset Switcher Box ---
+    const presetBox = el('div', 'cv-preset-box');
+
+    const presetSelRow = el('div', 'cv-row');
+    const presetLbl = el('span', 'cv-muted', '接口预设：');
+    presetLbl.style.fontWeight = '700';
+    presetLbl.style.color = '#334155';
+    const presetSel = el('select', 'cv-select');
+    presetSel.style.flex = '1';
+    presetSelRow.append(presetLbl, presetSel);
+
+    const presetPillsRow = el('div', 'cv-row cv-preset-pills');
+
+    const presetNameRow = el('div', 'cv-row');
+    const presetNameInp = el('input', 'cv-input');
+    presetNameInp.type = 'text';
+    presetNameInp.style.flex = '1';
+    presetNameInp.placeholder = '预设名称（如：Gemini Flash 中转 / DeepSeek / 酒馆主模型）';
+    presetNameInp.value = initialActivePreset?.name || '';
+    presetNameRow.appendChild(presetNameInp);
+
+    const presetActRow = el('div', 'cv-row');
+    const updatePresetBtn = el('button', 'cv-btn cv-btn-sm cv-btn-success', '更新当前预设');
+    updatePresetBtn.type = 'button';
+    const saveNewPresetBtn = el('button', 'cv-btn cv-btn-sm cv-btn-primary', '另存为新预设');
+    saveNewPresetBtn.type = 'button';
+    const newBlankPresetBtn = el('button', 'cv-btn cv-btn-sm cv-btn-info', '+ 新建空白');
+    newBlankPresetBtn.type = 'button';
+    const delPresetBtn = el('button', 'cv-btn cv-btn-sm cv-btn-danger', '删除预设');
+    delPresetBtn.type = 'button';
+    presetActRow.append(updatePresetBtn, saveNewPresetBtn, newBlankPresetBtn, delPresetBtn);
+
+    const presetHint = el('div', 'cv-muted', '');
+    presetBox.append(presetSelRow, presetPillsRow, presetNameRow, presetActRow, presetHint);
 
     const provSel = el('select', 'cv-select');
     provSel.appendChild(new Option('使用自定义 OpenAI 兼容接口（推荐配便宜快速的副模型）', 'custom'));
@@ -2196,10 +2239,20 @@ export function openVaultModal(initialTab = 'library') {
     urlInp.placeholder = '例如：https://api.openai.com/v1 或你的中转站地址/v1';
     urlInp.value = api.baseUrl || '';
 
+    const keyRow = el('div', 'cv-row');
     const keyInp = el('input', 'cv-input');
     keyInp.type = 'password';
+    keyInp.style.flex = '1';
     keyInp.placeholder = 'sk-...（仅存本机酒馆配置，导出备份时绝不导出）';
     keyInp.value = api.apiKey || '';
+    const toggleKeyBtn = el('button', 'cv-btn cv-btn-sm', '显示');
+    toggleKeyBtn.type = 'button';
+    toggleKeyBtn.addEventListener('click', () => {
+      const showing = keyInp.type === 'text';
+      keyInp.type = showing ? 'password' : 'text';
+      toggleKeyBtn.textContent = showing ? '显示' : '隐藏';
+    });
+    keyRow.append(keyInp, toggleKeyBtn);
 
     const modelRow = el('div', 'cv-row');
     const modelInp = el('input', 'cv-input');
@@ -2236,28 +2289,206 @@ export function openVaultModal(initialTab = 'library') {
     tempInp.type = 'number';
     tempInp.step = '0.1';
     tempInp.min = '0';
-    tempInp.max = '1.5';
+    tempInp.max = '2';
     tempInp.style.width = '90px';
     tempInp.value = String(api.temperature ?? 0.5);
     const maxTokInp = el('input', 'cv-input');
     maxTokInp.type = 'number';
     maxTokInp.step = '100';
-    maxTokInp.min = '300';
-    maxTokInp.max = '8000';
+    maxTokInp.min = '200';
+    maxTokInp.max = '32000';
     maxTokInp.style.width = '100px';
     maxTokInp.value = String(api.maxTokens ?? 2000);
     numRow.append(el('span', 'cv-muted', '温度：'), tempInp, el('span', 'cv-muted', '最大Token：'), maxTokInp);
 
+    const hostModeHint = el('div', 'cv-muted', '当前为「复用酒馆主模型」通道，以下自定义接口地址/密钥/模型暂不生效（仍会随预设一并保留）。');
+    hostModeHint.style.display = 'none';
+
     const f1 = el('label', 'cv-field');
-    f1.append(el('span', '', '推理通道'), provSel);
+    f1.append(el('span', '', '推理通道'), provSel, hostModeHint);
     const f2 = el('label', 'cv-field');
     f2.append(el('span', '', '自定义 API 地址 (Base URL)'), urlInp);
     const f3 = el('label', 'cv-field');
-    f3.append(el('span', '', 'API Key'), keyInp);
+    f3.append(el('span', '', 'API Key'), keyRow);
     const f4 = el('label', 'cv-field');
     f4.append(el('span', '', '模型名称 (Model)'), modelRow, modelListSel);
 
-    apiCard.append(f1, f2, f3, f4, numRow);
+    const syncProviderVisual = () => {
+      const isHost = provSel.value === 'host';
+      hostModeHint.style.display = isHost ? 'block' : 'none';
+      const op = isHost ? '0.55' : '1';
+      f2.style.opacity = op;
+      f3.style.opacity = op;
+      f4.style.opacity = op;
+    };
+    provSel.addEventListener('change', syncProviderVisual);
+    syncProviderVisual();
+
+    const readFormApiConfig = () =>
+      normalizeApiConfig({
+        provider: provSel.value,
+        baseUrl: urlInp.value,
+        apiKey: keyInp.value,
+        model: modelInp.value,
+        temperature: tempInp.value,
+        maxTokens: maxTokInp.value
+      });
+
+    const fillFormApiConfig = (cfg) => {
+      const norm = normalizeApiConfig(cfg);
+      provSel.value = norm.provider;
+      urlInp.value = norm.baseUrl;
+      keyInp.value = norm.apiKey;
+      modelInp.value = norm.model;
+      tempInp.value = String(norm.temperature);
+      maxTokInp.value = String(norm.maxTokens);
+      modelListSel.style.display = 'none';
+      modelListSel.textContent = '';
+      syncProviderVisual();
+    };
+
+    const makeUniquePresetName = (base, existingPresets) => {
+      const taken = new Set(existingPresets.map((p) => p.name.toLowerCase()));
+      if (!taken.has(base.toLowerCase())) return base;
+      let idx = 2;
+      while (taken.has(`${base} (${idx})`.toLowerCase())) idx++;
+      return `${base} (${idx})`;
+    };
+
+    const renderPresetBar = (draftMode = false) => {
+      const presets = listApiPresets();
+      const matched = presets.find((p) => p.id === editingPresetId) || null;
+      if (!matched) editingPresetId = '';
+
+      presetSel.textContent = '';
+      presetSel.appendChild(new Option(presets.length ? '(未选用预设 / 临时配置)' : '(尚未保存预设)', ''));
+      for (const p of presets) {
+        const sub = p.provider === 'host' ? '酒馆主模型' : (p.model || '未填模型');
+        presetSel.appendChild(new Option(`${p.name} · ${sub}`, p.id));
+      }
+      presetSel.value = editingPresetId;
+
+      presetPillsRow.textContent = '';
+      if (presets.length > 0) {
+        presetPillsRow.style.display = 'flex';
+        for (const p of presets) {
+          const isCur = p.id === editingPresetId;
+          const pillBtn = el(
+            'button',
+            `cv-btn cv-btn-xs ${isCur ? 'cv-btn-primary' : ''}`,
+            isCur ? `★ ${p.name}` : p.name
+          );
+          pillBtn.type = 'button';
+          pillBtn.title = p.provider === 'host' ? '酒馆主模型' : `${p.model || '未填模型'} · ${p.baseUrl || '未填地址'}`;
+          pillBtn.addEventListener('click', () => activatePreset(p.id));
+          presetPillsRow.appendChild(pillBtn);
+        }
+      } else {
+        presetPillsRow.style.display = 'none';
+      }
+
+      updatePresetBtn.disabled = !matched;
+      delPresetBtn.disabled = !matched;
+
+      if (draftMode) {
+        presetHint.textContent = '正在新建预设：填好下方接口参数与预设名称后，点击「另存为新预设」即可保存。';
+      } else if (matched) {
+        const summary = matched.provider === 'host'
+          ? '酒馆主模型'
+          : `${matched.model || '未填模型'}（温度 ${matched.temperature} / Token ${matched.maxTokens}）`;
+        presetHint.textContent = `当前激活预设：「${matched.name}」· ${summary}（共 ${presets.length} 套预设，点上方标签或下拉框一键切换）`;
+      } else if (presets.length > 0) {
+        presetHint.textContent = `当前为临时配置（共 ${presets.length} 套已存预设）。可点上方预设标签直接切换，或点「另存为新预设」保存当前参数。`;
+      } else {
+        presetHint.textContent = '尚未保存接口预设：填好下方接口参数后点「另存为新预设」，即可在多个模型/中转站间一键切换（备份绝不导出密钥）。';
+      }
+    };
+
+    const activatePreset = (presetId) => {
+      if (!presetId) {
+        editingPresetId = '';
+        presetNameInp.value = '';
+        const s = getStore();
+        s.activeApiPresetId = '';
+        saveStore(s);
+        renderPresetBar();
+        return;
+      }
+      const activated = switchApiPreset(presetId);
+      if (!activated) return;
+      editingPresetId = activated.id;
+      presetNameInp.value = activated.name;
+      fillFormApiConfig(activated);
+      renderPresetBar();
+      const targetDesc = activated.provider === 'host' ? '酒馆主模型' : (activated.model || '自定义接口');
+      showToast(`已切换接口预设「${activated.name}」（${targetDesc}）`, 'success', { logAction: '切换接口预设' });
+    };
+
+    presetSel.addEventListener('change', () => {
+      activatePreset(presetSel.value);
+    });
+
+    updatePresetBtn.addEventListener('click', () => {
+      if (!editingPresetId) return;
+      const cfg = readFormApiConfig();
+      const existing = listApiPresets().find((p) => p.id === editingPresetId);
+      const name = presetNameInp.value.trim() || existing?.name || (cfg.provider === 'host' ? '酒馆主模型' : (cfg.model || '自定义预设'));
+      try {
+        const { preset } = saveApiPreset({ id: editingPresetId, name, ...cfg });
+        editingPresetId = preset.id;
+        presetNameInp.value = preset.name;
+        renderPresetBar();
+        showToast(`已更新接口预设「${preset.name}」并即时生效`, 'success', { logAction: '更新接口预设' });
+      } catch (err) {
+        showToast(`更新预设失败：${err.message || err}`, 'error');
+      }
+    });
+
+    saveNewPresetBtn.addEventListener('click', () => {
+      const cfg = readFormApiConfig();
+      const presets = listApiPresets();
+      const active = presets.find((p) => p.id === editingPresetId) || null;
+      let rawName = presetNameInp.value.trim();
+      if (!rawName) {
+        rawName = cfg.provider === 'host' ? '酒馆主模型' : (cfg.model || '自定义接口');
+      } else if (active && rawName.toLowerCase() === active.name.toLowerCase()) {
+        rawName = `${rawName} 副本`;
+      }
+      const finalName = makeUniquePresetName(rawName, presets);
+      try {
+        const { preset } = saveApiPreset({ name: finalName, ...cfg });
+        editingPresetId = preset.id;
+        presetNameInp.value = preset.name;
+        renderPresetBar();
+        showToast(`已保存并切换至新预设「${preset.name}」`, 'success', { logAction: '新建接口预设' });
+      } catch (err) {
+        showToast(`保存新预设失败：${err.message || err}`, 'error');
+      }
+    });
+
+    newBlankPresetBtn.addEventListener('click', () => {
+      editingPresetId = '';
+      presetNameInp.value = '';
+      fillFormApiConfig({ provider: 'custom', baseUrl: '', apiKey: '', model: '', temperature: 0.5, maxTokens: 2000 });
+      renderPresetBar(true);
+      presetNameInp.focus();
+    });
+
+    delPresetBtn.addEventListener('click', () => {
+      if (!editingPresetId) return;
+      const target = listApiPresets().find((p) => p.id === editingPresetId);
+      if (!target) return;
+      if (!window.confirm(`确认删除接口预设「${target.name}」吗？（当前表单中已填入的参数会保留）`)) return;
+      deleteApiPreset(target.id);
+      editingPresetId = '';
+      presetNameInp.value = '';
+      renderPresetBar();
+      showToast(`已删除接口预设「${target.name}」`, 'info', { logAction: '删除接口预设' });
+    });
+
+    renderPresetBar();
+
+    apiCard.append(presetBox, f1, f2, f3, f4, numRow);
     body.appendChild(apiCard);
 
     const prefCard = el('div', 'cv-card');
@@ -2513,12 +2744,20 @@ export function openVaultModal(initialTab = 'library') {
 
     const applySettings = async () => {
       const s = getStore();
-      s.api.provider = provSel.value;
-      s.api.baseUrl = urlInp.value.trim();
-      s.api.apiKey = keyInp.value.trim();
-      s.api.model = modelInp.value.trim();
-      s.api.temperature = parseFloat(tempInp.value) || 0.5;
-      s.api.maxTokens = parseInt(maxTokInp.value, 10) || 2000;
+      const apiCfg = readFormApiConfig();
+      s.api = { ...apiCfg };
+      if (editingPresetId && s.apiPresets?.[editingPresetId]) {
+        const curPreset = s.apiPresets[editingPresetId];
+        s.apiPresets[editingPresetId] = {
+          ...curPreset,
+          name: presetNameInp.value.trim() || curPreset.name,
+          ...apiCfg,
+          updatedAt: Date.now()
+        };
+        s.activeApiPresetId = editingPresetId;
+      } else {
+        s.activeApiPresetId = '';
+      }
       s.archiveMode = modeSel.value;
       s.defaultTemplate = tplSel.value;
       s.portraitMaxSide = parseInt(sideSel.value, 10) || 360;
@@ -2530,6 +2769,7 @@ export function openVaultModal(initialTab = 'library') {
       s.showFloatingButton = tFab.c.checked;
       s.fab = { ...s.fab, ...fabCfg };
       saveStore(s);
+      renderPresetBar();
       applyFloatingButtonStyle();
       if (hasWorldbookWriteCapability()) {
         try {

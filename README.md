@@ -1,6 +1,6 @@
 # 万界角色档案库 (Character Vault)
 
-[![Version](https://img.shields.io/badge/version-1.6.4-0ea5e9?style=flat-square)](./CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-1.6.5-0ea5e9?style=flat-square)](./CHANGELOG.md)
 [![SillyTavern](https://img.shields.io/badge/SillyTavern-%3E%3D1.12.0-6366f1?style=flat-square)](https://github.com/SillyTavern/SillyTavern)
 [![License](https://img.shields.io/badge/license-MIT-10b981?style=flat-square)](./LICENSE)
 [![Mobile](https://img.shields.io/badge/Mobile-Touch%20Ready-f59e0b?style=flat-square)](#核心特性)
@@ -113,8 +113,8 @@ speech_samples:
 ## 安全与隐私红线
 
 - **删聊清理世界书绝不自动执行**：删除聊天后如检测到插件关联的聊天世界书，仅弹窗展示世界书名与条目数，**必须明确点击红色确认按钮**才会执行删除；且硬性保护角色卡自身主世界书与附加世界书，绝不误删。
-- **备份绝不泄露密钥**：导入/导出备份 JSON 时默认彻底剥离 `apiKey` 与 `serperApiKey`。
-- **自定义接口与主模型隔离**：支持配置任意 OpenAI 兼容副模型（拉取模型列表 + 连通测试）专职建档，不影响主聊天模型配置，也支持随时回退复用酒馆主模型。
+- **备份绝不泄露密钥**：导入/导出备份 JSON 时默认彻底剥离 `apiKey`、`apiPresets` 与 `serperApiKey`。
+- **自定义接口多预设一键切换**：支持保存多套 OpenAI 兼容副模型或酒馆主模型预设，在「接口与设置」页通过快捷标签或下拉框一键切换、更新、新建空白或删除（含拉取模型列表、密钥显隐与连通测试），不影响主聊天模型配置。
 
 ---
 
