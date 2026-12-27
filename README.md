@@ -1,6 +1,6 @@
 # 万界角色档案库 (Character Vault)
 
-[![Version](https://img.shields.io/badge/version-1.6.5-0ea5e9?style=flat-square)](./CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-1.6.6-0ea5e9?style=flat-square)](./CHANGELOG.md)
 [![SillyTavern](https://img.shields.io/badge/SillyTavern-%3E%3D1.12.0-6366f1?style=flat-square)](https://github.com/SillyTavern/SillyTavern)
 [![License](https://img.shields.io/badge/license-MIT-10b981?style=flat-square)](./LICENSE)
 [![Mobile](https://img.shields.io/badge/Mobile-Touch%20Ready-f59e0b?style=flat-square)](#核心特性)
@@ -67,10 +67,11 @@ git clone https://github.com/DCird/st-character-vault.git
 - **彻底休眠的总开关**：关闭总开关后立即隐藏悬浮球、停用全部事件钩子与自动同步，等同未启用；随时可从魔杖菜单 `万界角色档案库 (已关)` 重新唤醒。
 - **互斥双粒度绑定**：支持在专属 **「绑定与开关」** 页浏览全部酒馆角色卡，设为 **整卡绑定**（含该卡未来新建的每次聊天自动开启）或 **仅绑定特定聊天**；两者严格互斥切换清晰，解绑最后一条规则时若处于自动休眠态会自动恢复开启。
 
-### 3. 独立「建档模板」与 AI 换模板重构
+### 3. 独立「建档模板」、模板导入导出与 AI 制模助手
 - 内置多套场景模板，并支持在专属 **「建档模板」** 页自由新建/编辑自定义提示词模板（自定义字段标签、占位提示、额外区块与生成要求），模板配置随备份 JSON 一并导出。
-- 驱动手动建档、扫描批量建档、自动建档协议与世界书分段输出。
-- 档案库内 **「AI 更新」** 支持自由切换目标模板，按新模板风格一键重构已有角色档案，并自动保留最近 3 份历史快照支持一键回滚。
+- **独立模板导入 / 导出**：支持单个或批量导出标准 `st-character-vault-templates` JSON 文件；导入支持上传 JSON 文件或**直接粘贴 AI 返回的代码块/正文**，并自动检测同名冲突（支持存为副本 / 覆盖 / 跳过）。
+- **AI 制作模板助手**：提供「插件内当前接口一键生成成品模板」与「一键复制完整规范提示词 / 下载 `.md` 说明书给外部 AI（ChatGPT / Claude / Gemini / DeepSeek）」两种方式，也附带仓库独立文档 [docs/AI_TEMPLATE_GUIDE.md](./docs/AI_TEMPLATE_GUIDE.md) 供任意 AI 直接阅读制模。
+- 驱动手动建档、扫描批量建档、自动建档协议与世界书分段输出；档案库内 **「AI 更新」** 支持自由切换目标模板，按新模板风格一键重构已有角色档案，并自动保留最近 3 份历史快照支持一键回滚。
 
 ### 4. 主档案库双视图与移动端交互优化
 - 支持 **卡片视图 / 紧凑横栏视图** 一键切换，角色数量上百也能快速浏览。
@@ -134,6 +135,8 @@ st-character-vault/
 │   ├── fab.js               # 触控拖拽边缘吸附可定制悬浮球
 │   ├── ui.js                # 7 页签主面板、编辑/对比弹窗、灯箱与安全确认弹窗
 │   └── logger.js            # 运行日志采集与订阅
+├── docs/
+│   └── AI_TEMPLATE_GUIDE.md # 供任意外部 AI 阅读的成品角色建档模板规范说明书
 ├── CHANGELOG.md             # 完整版本更新日志
 ├── LICENSE                  # MIT 开源协议
 └── README.md                # 项目说明文档

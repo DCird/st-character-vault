@@ -1,4 +1,4 @@
-import { getSTContext, getStore, getTemplateSpec } from './storage.js';
+import { buildAiTemplateSpecGuide, getSTContext, getStore, getTemplateSpec, parseTemplatesImportInput } from './storage.js';
 import { getTavernHelper } from './worldbook.js';
 import { parseArchiveBlocksFromText } from './protocol.js';
 import { addLog } from './logger.js';
@@ -104,6 +104,33 @@ export async function testApiConnection() {
     systemPrompt: '你是接口连通测试助手，只返回严格 JSON：{"ok": true, "msg": "连通成功"}',
     userPrompt: '请返回连通测试 JSON。'
   });
+}
+
+export async function aiGenerateCustomTemplate({ requirement, baseTemplateId = 'general_rp', signal } = {}) {
+  const req = String(requirement || '').trim();
+  if (!req) throw new Error('请先填写你想要的模板风格与定制要求');
+
+  const guide = buildAiTemplateSpecGuide({
+    baseTemplateId,
+    requirement: req,
+    includeWrapperPrompt: false
+  });
+
+  const sys = [
+    '你是专业 SillyTavern 角色建档模板设计助手。请严格只输出一个合法 JSON 对象，禁止在 JSON 外输出任何解释或闲聊。',
+    '返回格式必须为：{"format":"st-character-vault-templates","schemaVersion":1,"templates":[{"name":"...","promptRules":"...","lookHint":"...","personaHint":"...","q1Hint":"...","q2Label":"...","q2Hint":"...","q3Label":"...","q3Hint":"...","extraLabel":"...","extraHint":"...","wbExtraSection":"...","wbExtraKey":"..."}]}',
+    '所有字段必须为高质量中文提示词，严禁引导写入 {{user}} 或第二人称“你/你的”，YAML 键名（q2Label/q3Label/wbExtraSection/wbExtraKey）严禁包含冒号、引号、括号或换行。'
+  ].join('\n');
+
+  const res = await callLlmJson({
+    systemPrompt: sys,
+    userPrompt: guide,
+    signal,
+    minTokens: 1600
+  });
+
+  const list = parseTemplatesImportInput(res);
+  return list[0];
 }
 
 export function extractJsonObject(rawText) {

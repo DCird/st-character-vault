@@ -580,6 +580,299 @@ export function deleteCustomTemplate(tplId) {
 }
 
 // ========================
+// Template Import / Export & AI Template Maker Specification
+// ========================
+export const TEMPLATE_EXPORT_FORMAT = 'st-character-vault-templates';
+
+function cleanTemplateYamlLabel(raw, fallback) {
+  const cleaned = String(raw || '')
+    .replace(/[:：\r\n"'{}[\]]/g, '')
+    .trim();
+  return cleaned || fallback;
+}
+
+export function sanitizeTemplateDraft(raw = {}) {
+  const name = String(raw?.name || '').trim();
+  if (!name) return null;
+  const base = BUILTIN_TEMPLATES.general_rp;
+  const rawId = String(raw?.id || '').trim();
+  const safeId = rawId && !BUILTIN_TEMPLATES[rawId] ? rawId : '';
+  return {
+    id: safeId,
+    name,
+    promptRules: String(raw?.promptRules ?? '').trim(),
+    lookHint: String(raw?.lookHint ?? '').trim() || base.lookHint,
+    personaHint: String(raw?.personaHint ?? '').trim() || base.personaHint,
+    q1Hint: String(raw?.q1Hint ?? '').trim() || base.q1Hint,
+    q2Label: cleanTemplateYamlLabel(raw?.q2Label, '反差或情绪台词'),
+    q2Hint: String(raw?.q2Hint ?? '').trim() || base.q2Hint,
+    q3Label: cleanTemplateYamlLabel(raw?.q3Label, '失态或深层台词'),
+    q3Hint: String(raw?.q3Hint ?? '').trim() || base.q3Hint,
+    extraLabel: String(raw?.extraLabel ?? '').trim() || '扩展设定与能力',
+    extraHint: String(raw?.extraHint ?? '').trim() || base.extraHint,
+    wbExtraSection: cleanTemplateYamlLabel(raw?.wbExtraSection, '扩展设定与专属能力'),
+    wbExtraKey: cleanTemplateYamlLabel(raw?.wbExtraKey, '核心扩展细节')
+  };
+}
+
+export function exportTemplatesPayload(templateIds = null) {
+  const all = listAllTemplates();
+  let selected;
+  if (Array.isArray(templateIds) && templateIds.length > 0) {
+    const idSet = new Set(templateIds.map((x) => String(x || '').trim()).filter(Boolean));
+    selected = all.filter((t) => idSet.has(t.id));
+  } else {
+    selected = all.filter((t) => !t.builtin);
+  }
+
+  const templates = selected.map((t) => ({
+    id: t.builtin ? '' : t.id,
+    name: t.name,
+    promptRules: t.promptRules || '',
+    lookHint: t.lookHint || '',
+    personaHint: t.personaHint || '',
+    q1Hint: t.q1Hint || '',
+    q2Label: t.q2Label || '',
+    q2Hint: t.q2Hint || '',
+    q3Label: t.q3Label || '',
+    q3Hint: t.q3Hint || '',
+    extraLabel: t.extraLabel || '',
+    extraHint: t.extraHint || '',
+    wbExtraSection: t.wbExtraSection || '',
+    wbExtraKey: t.wbExtraKey || ''
+  }));
+
+  return {
+    format: TEMPLATE_EXPORT_FORMAT,
+    schemaVersion: 1,
+    exportedAt: new Date().toISOString(),
+    count: templates.length,
+    templates
+  };
+}
+
+function parseJsonFlexible(rawInput) {
+  if (rawInput && typeof rawInput === 'object') return rawInput;
+  const text = String(rawInput || '').trim();
+  if (!text) throw new Error('模板 JSON 内容为空');
+
+  const tryParse = (s) => {
+    try {
+      return JSON.parse(s);
+    } catch (_) {
+      return null;
+    }
+  };
+
+  let parsed = tryParse(text);
+  if (parsed) return parsed;
+
+  const fence = text.match(/```(?:json)?\s*([\s\S]*?)```/i);
+  if (fence) {
+    parsed = tryParse(fence[1].trim());
+    if (parsed) return parsed;
+  }
+
+  // Try outermost object or array
+  const objStart = text.indexOf('{');
+  const objEnd = text.lastIndexOf('}');
+  const arrStart = text.indexOf('[');
+  const arrEnd = text.lastIndexOf(']');
+  const candidates = [];
+  if (objStart !== -1 && objEnd > objStart) candidates.push({ idx: objStart, slice: text.slice(objStart, objEnd + 1) });
+  if (arrStart !== -1 && arrEnd > arrStart) candidates.push({ idx: arrStart, slice: text.slice(arrStart, arrEnd + 1) });
+  candidates.sort((a, b) => a.idx - b.idx);
+  for (const c of candidates) {
+    parsed = tryParse(c.slice);
+    if (parsed) return parsed;
+  }
+
+  throw new Error('未能解析为合法的 JSON（请检查括号或引号是否完整）');
+}
+
+export function parseTemplatesImportInput(rawInput) {
+  const data = parseJsonFlexible(rawInput);
+  let rawList = [];
+
+  if (Array.isArray(data)) {
+    rawList = data;
+  } else if (data && typeof data === 'object') {
+    if (Array.isArray(data.templates)) {
+      rawList = data.templates;
+    } else if (data.customTemplates && typeof data.customTemplates === 'object' && !Array.isArray(data.customTemplates)) {
+      rawList = Object.values(data.customTemplates);
+    } else if (typeof data.name === 'string' && data.name.trim()) {
+      rawList = [data];
+    } else if (data.template && typeof data.template === 'object' && typeof data.template.name === 'string') {
+      rawList = [data.template];
+    }
+  }
+
+  const normalized = [];
+  const seenNames = new Set();
+  for (const item of rawList) {
+    const clean = sanitizeTemplateDraft(item);
+    if (!clean) continue;
+    const low = clean.name.toLowerCase();
+    if (seenNames.has(low)) continue;
+    seenNames.add(low);
+    normalized.push(clean);
+  }
+
+  if (!normalized.length) {
+    throw new Error('未在 JSON 中找到有效的角色建档模板（每套模板至少需包含 name 字段）');
+  }
+  return normalized;
+}
+
+export function analyzeTemplatesImport(rawInput) {
+  const incoming = parseTemplatesImportInput(rawInput);
+  const store = getStore();
+  const existingCustoms = Object.values(store.customTemplates || {}).filter((t) => t && t.id && t.name);
+
+  const fresh = [];
+  const conflicts = [];
+  for (const tpl of incoming) {
+    const byId = tpl.id ? store.customTemplates?.[tpl.id] : null;
+    const byName = existingCustoms.find((e) => e.name.trim().toLowerCase() === tpl.name.toLowerCase()) || null;
+    const matched = byId || byName;
+    if (matched) conflicts.push({ incoming: tpl, existing: matched });
+    else fresh.push(tpl);
+  }
+
+  return {
+    total: incoming.length,
+    fresh,
+    conflicts
+  };
+}
+
+export function applyTemplatesImport(analysis, strategy = 'copy') {
+  if (!analysis || !Array.isArray(analysis.fresh) || !Array.isArray(analysis.conflicts)) {
+    throw new Error('模板导入分析结果无效');
+  }
+
+  const makeUniqueName = (baseName) => {
+    const existingNames = new Set(listAllTemplates().map((t) => String(t.name || '').trim().toLowerCase()));
+    let cand = `${baseName} (导入)`;
+    if (!existingNames.has(cand.toLowerCase())) return cand;
+    let i = 2;
+    while (existingNames.has(`${baseName} (导入 ${i})`.toLowerCase())) i++;
+    return `${baseName} (导入 ${i})`;
+  };
+
+  let added = 0;
+  let overwritten = 0;
+  let skipped = 0;
+  const importedTemplates = [];
+
+  for (const tpl of analysis.fresh) {
+    const saved = upsertCustomTemplate({ ...tpl, id: tpl.id || '' });
+    importedTemplates.push(saved);
+    added++;
+  }
+
+  for (const pair of analysis.conflicts) {
+    if (strategy === 'overwrite') {
+      const saved = upsertCustomTemplate({ ...pair.incoming, id: pair.existing.id });
+      importedTemplates.push(saved);
+      overwritten++;
+    } else if (strategy === 'copy') {
+      const saved = upsertCustomTemplate({
+        ...pair.incoming,
+        id: '',
+        name: makeUniqueName(pair.incoming.name)
+      });
+      importedTemplates.push(saved);
+      added++;
+    } else {
+      skipped++;
+    }
+  }
+
+  return { added, overwritten, skipped, importedTemplates };
+}
+
+export function buildAiTemplateSpecGuide({ baseTemplateId = 'general_rp', requirement = '', includeWrapperPrompt = true } = {}) {
+  const baseTpl = getTemplateSpec(baseTemplateId);
+  const exampleObj = {
+    format: TEMPLATE_EXPORT_FORMAT,
+    schemaVersion: 1,
+    templates: [
+      {
+        name: baseTpl.builtin ? `${baseTpl.name}（示例参考）` : baseTpl.name,
+        promptRules: baseTpl.promptRules,
+        lookHint: baseTpl.lookHint,
+        personaHint: baseTpl.personaHint,
+        q1Hint: baseTpl.q1Hint,
+        q2Label: baseTpl.q2Label,
+        q2Hint: baseTpl.q2Hint,
+        q3Label: baseTpl.q3Label,
+        q3Hint: baseTpl.q3Hint,
+        extraLabel: baseTpl.extraLabel,
+        extraHint: baseTpl.extraHint,
+        wbExtraSection: baseTpl.wbExtraSection,
+        wbExtraKey: baseTpl.wbExtraKey
+      }
+    ]
+  };
+
+  const reqText = String(requirement || '').trim();
+  const lines = [
+    '# 万界角色档案库 (st-character-vault) · AI 定制角色建档模板规范',
+    '',
+    includeWrapperPrompt
+      ? '请作为专业 SillyTavern（酒馆）角色世界书与提示词设计师，严格按照下方插件机制与 JSON Schema，根据我的【定制需求】直接输出一套可直接导入插件的成品角色建档模板 JSON。'
+      : '本文档定义 SillyTavern 扩展「万界角色档案库 (st-character-vault)」的角色建档模板结构，AI 阅读后可根据用户需求直接输出可一键导入的成品模板 JSON。',
+    '',
+    '## 1. 模板在插件中的 4 处生效位置',
+    '1. **AI 手动建档 / 扫描批量建档**：`promptRules` 作为总风格规则，各 `*Hint` 字段直接充当 AI 生成 JSON 各字段的写作指令。',
+    '2. **AI 换模板重构更新**：对已有角色切换模板时，按新模板的 `promptRules` 与各字段引导语全面重写角色档案。',
+    '3. **自动建档协议世界书（`系统:万界档案自动建档协议`）**：主 AI 在聊天末尾输出 `<cv_archive_new>` / `<cv_archive_update>` 时，直接读取本模板的名称、专项指令与各字段引导语。',
+    '4. **最终绿灯世界书条目排版（XML + 多层级 YAML）**：`q2Label`、`q3Label`、`wbExtraSection`、`wbExtraKey` 会直接渲染为世界书里的 YAML 键名。',
+    '',
+    '## 2. 模板字段全表（全部为字符串）',
+    '| 字段名 | 必填 | 用途说明与编写要点 |',
+    '| :--- | :---: | :--- |',
+    '| `name` | 是 | 模板名称，简短清晰（如「仙侠宗门长老模板」「克苏鲁调查员模板」） |',
+    '| `promptRules` | 是 | 总提示词与文风规范：决定题材侧重、信息密度、描写重心与禁止事项（建议 60~220 字） |',
+    '| `lookHint` | 是 | 外貌字段 `look` 的生成引导语：建议明确字数（如 60~140 字）与「用中文分号；分层」要求 |',
+    '| `personaHint` | 是 | 性格字段 `persona` 的生成引导语：建议包含性格底色、第一人称自称、时代口癖与反差防 OOC 锚点 |',
+    '| `q1Hint` | 是 | 原味语料①（常态台词）引导语 |',
+    '| `q2Label` | 是 | 原味语料②的字段名（用于编辑页和世界书 YAML 键，**禁用冒号/引号/括号/换行**） |',
+    '| `q2Hint` | 是 | 原味语料②的生成引导语 |',
+    '| `q3Label` | 是 | 原味语料③的字段名（用于编辑页和世界书 YAML 键，**禁用冒号/引号/括号/换行**） |',
+    '| `q3Hint` | 是 | 原味语料③的生成引导语 |',
+    '| `extraLabel` | 是 | 末段扩展设定在编辑页的展示名称 |',
+    '| `extraHint` | 是 | 末段扩展字段 `extraField` 的生成引导语（建议明确 80~160 字、中文分号；分段） |',
+    '| `wbExtraSection` | 是 | 世界书末段一级分组名（YAML 顶层键，**禁用冒号/引号/方括号/花括号/换行**） |',
+    '| `wbExtraKey` | 是 | 世界书末段子字段名（YAML 子键，**禁用冒号/引号/方括号/花括号/换行**） |',
+    '',
+    '## 3. 编写铁律（严禁违反）',
+    '1. **彻底隔离 `{{user}}`**：模板内任何提示词都不得引导 AI 写入 `{{user}}`、第二人称「你/你的」或绑定特定主角关系，确保产出的角色档案可跨卡零改动复用。',
+    '2. **长字段分号分段**：`lookHint`、`personaHint`、`extraHint` 建议注明「分号分段（；）」，插件会自动将其折成清爽的多行 YAML `|-` 块。',
+    '3. **YAML 键名安全**：`q2Label`、`q3Label`、`wbExtraSection`、`wbExtraKey` 只能用纯中英文/数字/短横线，绝不能含 `:` `：` `"` `\'` `{}` `[]` 或换行。',
+    '4. **不要包含密钥或无关字段**：仅输出下方规定格式的纯 JSON（单套或多套均可放入 `templates` 数组）。',
+    '',
+    `## 4. 可直接导入的参考示例（基于「${baseTpl.name}」）`,
+    '```json',
+    JSON.stringify(exampleObj, null, 2),
+    '```',
+    '',
+    '## 5. 输出要求',
+    '- 请严格输出一个合法的 `json` 代码块，顶层包含 `"format": "st-character-vault-templates"`、`"schemaVersion": 1` 与 `"templates": [ ... ]`。',
+    '- 可一次生成 1 套或多套模板（放进 `templates` 数组即可）；JSON 中不要写注释或尾随逗号。',
+    '- 用户会直接把你的 JSON 回复粘贴进插件「建档模板 → 导入模板」一键导入。',
+    '',
+    '---',
+    '## 【我的定制需求】',
+    reqText || '（请在此描述你想要的题材、风格、重点字段、语料反差类型或特殊设定，例如：修仙世界观、重视境界/功法/道心反差与古风自称）'
+  ];
+
+  return lines.join('\n');
+}
+
+// ========================
 // Multi-API Preset Manager (Local Settings Only — Never Exported in Backups!)
 // ========================
 export function normalizeApiConfig(raw = {}) {

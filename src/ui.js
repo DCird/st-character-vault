@@ -1,7 +1,10 @@
 import {
   BUILTIN_TEMPLATES,
   analyzeImportPayload,
+  analyzeTemplatesImport,
   applyImportPayload,
+  applyTemplatesImport,
+  buildAiTemplateSpecGuide,
   cleanupOrphanPortraits,
   clearAllPendingDrafts,
   compressImageToDataUrl,
@@ -11,6 +14,7 @@ import {
   deleteRecord,
   evaluateBindingForCurrentChat,
   exportStandardWorldbookJson,
+  exportTemplatesPayload,
   exportVaultPayload,
   fetchCharacterChatsList,
   findPendingDraftByName,
@@ -45,6 +49,7 @@ import {
   upsertRecord
 } from './storage.js';
 import {
+  aiGenerateCustomTemplate,
   aiGenerateProfile,
   fetchCustomModels,
   getChatFloorCount,
@@ -162,6 +167,52 @@ function downloadJson(obj, filename) {
   a.click();
   a.remove();
   setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+function downloadText(text, filename, mime = 'text/markdown;charset=utf-8') {
+  const blob = new Blob([String(text || '')], { type: mime });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+async function copyTextWithFallback(text) {
+  const str = String(text || '');
+  if (typeof navigator !== 'undefined' && navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+    try {
+      await navigator.clipboard.writeText(str);
+      return true;
+    } catch (_) {}
+  }
+  const ta = document.createElement('textarea');
+  ta.value = str;
+  ta.style.cssText = 'position:fixed;left:-9999px;top:0;opacity:0;';
+  document.body.appendChild(ta);
+  ta.focus();
+  if (typeof ta.select === 'function') ta.select();
+  let ok = false;
+  try {
+    ok = typeof document.execCommand === 'function' ? document.execCommand('copy') : false;
+  } catch (_) {
+    ok = false;
+  }
+  ta.remove();
+  if (!ok) throw new Error('浏览器限制自动复制，请手动全选下方预览框内容复制');
+  return true;
+}
+
+function safeFileSegment(name, fallback = 'template') {
+  const s = String(name || '')
+    .trim()
+    .replace(/[\\/:*?"<>|\s]+/g, '_')
+    .replace(/^_+|_+$/g, '')
+    .slice(0, 36);
+  return s || fallback;
 }
 
 export function closeLightbox() {
@@ -1144,6 +1195,319 @@ function openTemplateEditorModal(initialTpl = null, onSaved = null) {
   document.body.appendChild(overlay);
 }
 
+function openTemplateImportModal(onImported = null) {
+  closeSubModal();
+  const overlay = el('div', 'cv-sub-overlay');
+  overlay.id = SUB_OVERLAY_ID;
+  const modal = el('div', 'cv-sub-modal');
+
+  const head = el('div', 'cv-row');
+  head.style.justifyContent = 'space-between';
+  const titleEl = el('div', '', '导入角色建档模板（JSON 文件 / 直接粘贴 AI 回复）');
+  titleEl.style.cssText = 'font-size:14px;font-weight:700;color:#0369a1;';
+  const closeBtn = el('button', 'cv-btn cv-btn-sm', '关闭');
+  closeBtn.type = 'button';
+  closeBtn.addEventListener('click', () => closeSubModal());
+  head.append(titleEl, closeBtn);
+
+  const fileRow = el('div', 'cv-row');
+  const fileInp = document.createElement('input');
+  fileInp.type = 'file';
+  fileInp.accept = '.json,application/json,text/plain';
+  fileInp.className = 'cv-file-hidden';
+  const pickFileBtn = el('button', 'cv-btn cv-btn-info cv-btn-sm', '选择模板 JSON 文件');
+  pickFileBtn.type = 'button';
+  pickFileBtn.addEventListener('click', () => fileInp.click());
+  const parseBtn = el('button', 'cv-btn cv-btn-primary cv-btn-sm', '解析预览');
+  parseBtn.type = 'button';
+  const clearBtn = el('button', 'cv-btn cv-btn-sm', '清空');
+  clearBtn.type = 'button';
+  fileRow.append(pickFileBtn, parseBtn, clearBtn, fileInp);
+
+  const pasteArea = el('textarea', 'cv-textarea');
+  pasteArea.style.minHeight = '145px';
+  pasteArea.placeholder =
+    '可直接粘贴模板 JSON，或直接粘贴 AI 生成的整段回复（自动识别 ```json 代码块、单模板对象、模板数组或备份文件）。';
+
+  const previewBox = el('div', 'cv-card');
+  previewBox.style.background = '#f8fafc';
+  const previewText = el('div', 'cv-muted', '选择文件或粘贴内容后点击「解析预览」即可查看将要导入的模板。');
+  previewBox.appendChild(previewText);
+
+  const setDefWrap = el('label', 'cv-row');
+  setDefWrap.style.fontSize = '12px';
+  const setDefChk = document.createElement('input');
+  setDefChk.type = 'checkbox';
+  setDefChk.checked = false;
+  setDefWrap.append(setDefChk, el('span', '', '导入完成后自动将首套导入模板设为当前默认模板'));
+
+  const actRow = el('div', 'cv-row');
+  actRow.style.display = 'none';
+  const importCopyBtn = el('button', 'cv-btn cv-btn-primary cv-btn-sm', '确认导入');
+  importCopyBtn.type = 'button';
+  const importOverwriteBtn = el('button', 'cv-btn cv-btn-warn cv-btn-sm', '覆盖同名模板');
+  importOverwriteBtn.type = 'button';
+  const importSkipBtn = el('button', 'cv-btn cv-btn-info cv-btn-sm', '仅导入新增（跳过同名）');
+  importSkipBtn.type = 'button';
+  actRow.append(importCopyBtn, importOverwriteBtn, importSkipBtn);
+
+  let currentAnalysis = null;
+
+  const runParse = () => {
+    const raw = pasteArea.value.trim();
+    if (!raw) {
+      currentAnalysis = null;
+      previewText.textContent = '请先选择模板 JSON 文件或粘贴 JSON 内容。';
+      actRow.style.display = 'none';
+      return;
+    }
+    try {
+      currentAnalysis = analyzeTemplatesImport(raw);
+      const freshNames = currentAnalysis.fresh.map((t) => `「${t.name}」`).join('、');
+      const conflictNames = currentAnalysis.conflicts.map((c) => `「${c.incoming.name}」`).join('、');
+      const parts = [`共识别 ${currentAnalysis.total} 套有效模板：`];
+      if (currentAnalysis.fresh.length) parts.push(`新增 ${currentAnalysis.fresh.length} 套（${freshNames}）`);
+      if (currentAnalysis.conflicts.length) parts.push(`同名/同ID冲突 ${currentAnalysis.conflicts.length} 套（${conflictNames}）`);
+      previewText.textContent = parts.join(' ｜ ');
+      previewText.style.color = '#0f172a';
+
+      actRow.style.display = 'flex';
+      if (currentAnalysis.conflicts.length > 0) {
+        importCopyBtn.textContent = '导入全部（同名存为副本）';
+        importOverwriteBtn.style.display = 'inline-flex';
+        importSkipBtn.style.display = currentAnalysis.fresh.length > 0 ? 'inline-flex' : 'none';
+      } else {
+        importCopyBtn.textContent = `确认导入 (${currentAnalysis.total} 套)`;
+        importOverwriteBtn.style.display = 'none';
+        importSkipBtn.style.display = 'none';
+      }
+    } catch (err) {
+      currentAnalysis = null;
+      previewText.textContent = `解析失败：${err.message || err}`;
+      previewText.style.color = '#be123c';
+      actRow.style.display = 'none';
+    }
+  };
+
+  fileInp.addEventListener('change', async () => {
+    const f = fileInp.files?.[0];
+    if (!f) return;
+    try {
+      pasteArea.value = await f.text();
+      runParse();
+    } catch (err) {
+      showToast(`读取文件失败：${err.message || err}`, 'error');
+    }
+    fileInp.value = '';
+  });
+
+  parseBtn.addEventListener('click', runParse);
+  clearBtn.addEventListener('click', () => {
+    pasteArea.value = '';
+    currentAnalysis = null;
+    previewText.textContent = '已清空，请重新选择文件或粘贴模板 JSON。';
+    previewText.style.color = '';
+    actRow.style.display = 'none';
+  });
+
+  const commitImport = async (strategy) => {
+    if (!currentAnalysis) return;
+    try {
+      const res = applyTemplatesImport(currentAnalysis, strategy);
+      let switchedDefault = '';
+      const s = getStore();
+      if (setDefChk.checked && res.importedTemplates.length > 0) {
+        s.defaultTemplate = res.importedTemplates[0].id;
+        saveStore(s);
+        switchedDefault = res.importedTemplates[0].name;
+      }
+      if (s.pluginEnabled !== false && s.autoBindProtocolWorldbook && hasWorldbookWriteCapability()) {
+        const affectedDef =
+          Boolean(switchedDefault) || res.importedTemplates.some((t) => t.id === s.defaultTemplate);
+        if (affectedDef) {
+          await syncProtocolEntryToChatWorldbook(s.defaultTemplate).catch(() => {});
+        }
+      }
+      closeSubModal();
+      showToast(
+        `模板导入完成：新增 ${res.added} 套，覆盖 ${res.overwritten} 套，跳过 ${res.skipped} 套${
+          switchedDefault ? `（已设「${switchedDefault}」为默认）` : ''
+        }`,
+        'success',
+        { logAction: '导入角色模板' }
+      );
+      if (typeof onImported === 'function') onImported(res);
+    } catch (err) {
+      showToast(`导入模板失败：${err.message || err}`, 'error');
+    }
+  };
+
+  importCopyBtn.addEventListener('click', () => commitImport('copy'));
+  importOverwriteBtn.addEventListener('click', () => commitImport('overwrite'));
+  importSkipBtn.addEventListener('click', () => commitImport('skip'));
+
+  modal.append(
+    head,
+    el('div', 'cv-muted', '支持导入本插件导出的模板 JSON，或直接把外部 AI 按说明书生成的成品 JSON 回复整段粘贴进来。'),
+    fileRow,
+    pasteArea,
+    previewBox,
+    setDefWrap,
+    actRow
+  );
+
+  overlay.addEventListener('click', (ev) => {
+    if (ev.target === overlay) closeSubModal();
+  });
+  overlay.appendChild(modal);
+  document.body.appendChild(overlay);
+}
+
+function openAiTemplateMakerModal(onSaved = null) {
+  closeSubModal();
+  const store = getStore();
+  const allTemplates = listAllTemplates();
+  const activePreset = getActiveApiPreset();
+  const apiDesc = activePreset
+    ? `预设「${activePreset.name}」(${activePreset.provider === 'host' ? '酒馆主模型' : (activePreset.model || '未填模型')})`
+    : store.api?.provider === 'host'
+      ? '酒馆当前主模型'
+      : (store.api?.model ? `自定义接口 (${store.api.model})` : '未配置自定义模型（将尝试回退酒馆主模型）');
+
+  const overlay = el('div', 'cv-sub-overlay');
+  overlay.id = SUB_OVERLAY_ID;
+  const modal = el('div', 'cv-sub-modal');
+  modal.style.maxWidth = '580px';
+
+  const head = el('div', 'cv-row');
+  head.style.justifyContent = 'space-between';
+  const titleEl = el('div', '', 'AI 制作角色建档模板助手');
+  titleEl.style.cssText = 'font-size:14px;font-weight:700;color:#0369a1;';
+  const closeBtn = el('button', 'cv-btn cv-btn-sm', '关闭');
+  closeBtn.type = 'button';
+  closeBtn.addEventListener('click', () => closeSubModal());
+  head.append(titleEl, closeBtn);
+
+  const baseSel = el('select', 'cv-select');
+  for (const t of allTemplates) {
+    baseSel.appendChild(new Option(t.builtin ? `[内置] ${t.name}` : `[自定义] ${t.name}`, t.id));
+  }
+  baseSel.value = allTemplates.some((t) => t.id === store.defaultTemplate) ? store.defaultTemplate : 'general_rp';
+
+  const reqInp = el('textarea', 'cv-textarea');
+  reqInp.style.minHeight = '76px';
+  reqInp.placeholder =
+    '写下你对新模板的具体要求，例如：\n「修仙宗门长老专用模板：强调灵根资质、修为境界、功法弱点、古风高傲第一人称自称，语料②写破防嘴硬台词，语料③写道心失守台词」';
+
+  const fBase = el('label', 'cv-field');
+  fBase.append(el('span', '', '参考基准模板（作为字段示例发给 AI）'), baseSel);
+  const fReq = el('label', 'cv-field');
+  fReq.append(el('span', '', '你的模板定制要求（会直接拼入发给 AI 的规范提示词）'), reqInp);
+
+  // Mode 1: Direct one-click generation via configured API preset
+  const directCard = el('div', 'cv-card');
+  directCard.style.background = '#f0f9ff';
+  directCard.style.borderColor = '#bae6fd';
+  const directRow = el('div', 'cv-row');
+  directRow.style.justifyContent = 'space-between';
+  const directBtn = el('button', 'cv-btn cv-btn-primary cv-btn-sm', '⚡ 用当前接口一键生成成品模板');
+  directBtn.type = 'button';
+  directBtn.addEventListener('click', async () => {
+    const req = reqInp.value.trim();
+    if (!req) {
+      showToast('请先填写你的模板定制要求', 'error');
+      reqInp.focus();
+      return;
+    }
+    directBtn.disabled = true;
+    try {
+      const draftTpl = await runWithStatus('AI 生成自定义建档模板', () =>
+        aiGenerateCustomTemplate({ requirement: req, baseTemplateId: baseSel.value })
+      );
+      showToast(`已生成成品模板「${draftTpl.name}」，请确认后保存`, 'success', { logAction: 'AI 生成角色模板' });
+      openTemplateEditorModal({ ...draftTpl, id: '', builtin: false }, onSaved);
+    } catch (_) {
+      directBtn.disabled = false;
+    }
+  });
+  directRow.append(el('strong', '', '方式一：插件内直出'), directBtn);
+  directCard.append(
+    directRow,
+    el('div', 'cv-muted', `当前推理接口：${apiDesc}。生成后自动打开模板编辑窗预览微调，点保存即生效。`)
+  );
+
+  // Mode 2: Copy / Download full AI specification for ANY external AI (ChatGPT / Claude / Gemini / DeepSeek)
+  const extCard = el('div', 'cv-card');
+  extCard.appendChild(el('strong', '', '方式二：复制规范给外部 AI（ChatGPT / Claude / Gemini / DeepSeek）'));
+  extCard.appendChild(
+    el(
+      'div',
+      'cv-muted',
+      '已内置完整的插件机制说明、13 项字段约束、YAML 防报错红线与参考示例；把下方内容发给任意 AI，它就能直接输出可一键导入的成品 JSON。'
+    )
+  );
+
+  const specPreview = el('textarea', 'cv-textarea');
+  specPreview.readOnly = true;
+  specPreview.style.minHeight = '160px';
+  specPreview.style.fontSize = '11.5px';
+  specPreview.style.fontFamily = 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace';
+
+  const refreshSpecPreview = () => {
+    specPreview.value = buildAiTemplateSpecGuide({
+      baseTemplateId: baseSel.value,
+      requirement: reqInp.value.trim(),
+      includeWrapperPrompt: true
+    });
+  };
+  baseSel.addEventListener('change', refreshSpecPreview);
+  reqInp.addEventListener('input', refreshSpecPreview);
+  refreshSpecPreview();
+
+  const extBtns = el('div', 'cv-row');
+  const copySpecBtn = el('button', 'cv-btn cv-btn-success cv-btn-sm', '一键复制发给外部 AI');
+  copySpecBtn.type = 'button';
+  copySpecBtn.addEventListener('click', async () => {
+    try {
+      await copyTextWithFallback(specPreview.value);
+      showToast('已复制完整 AI 制模说明书与需求提示词，直接粘贴给任意 AI 即可', 'success', {
+        logAction: '复制 AI 制模提示词'
+      });
+    } catch (err) {
+      specPreview.focus();
+      if (typeof specPreview.select === 'function') specPreview.select();
+      showToast(err.message || '复制失败，请手动全选下方内容复制', 'error');
+    }
+  });
+
+  const dlMdBtn = el('button', 'cv-btn cv-btn-info cv-btn-sm', '下载说明书 (.md)');
+  dlMdBtn.type = 'button';
+  dlMdBtn.addEventListener('click', () => {
+    const md = buildAiTemplateSpecGuide({
+      baseTemplateId: baseSel.value,
+      requirement: reqInp.value.trim(),
+      includeWrapperPrompt: false
+    });
+    downloadText(md, 'character-vault-ai-template-guide.md', 'text/markdown;charset=utf-8');
+    showToast('已下载 AI 制模说明书（可直接作为附件上传给任意 AI）', 'success', { logAction: '下载 AI 制模说明书' });
+  });
+
+  const goImportBtn = el('button', 'cv-btn cv-btn-warn cv-btn-sm', '去粘贴导入 AI 成品 JSON →');
+  goImportBtn.type = 'button';
+  goImportBtn.addEventListener('click', () => openTemplateImportModal(onSaved));
+
+  extBtns.append(copySpecBtn, dlMdBtn, goImportBtn);
+  extCard.append(extBtns, specPreview);
+
+  modal.append(head, fBase, fReq, directCard, extCard);
+
+  overlay.addEventListener('click', (ev) => {
+    if (ev.target === overlay) closeSubModal();
+  });
+  overlay.appendChild(modal);
+  document.body.appendChild(overlay);
+}
+
 // ========================
 // Main Character Vault Drawer
 // ========================
@@ -1174,7 +1538,7 @@ export function openVaultModal(initialTab = 'library') {
   const masterBadge = el('span', 'cv-badge-ver', '');
   const updateHeaderState = () => {
     const enabled = getStore().pluginEnabled !== false;
-    masterBadge.textContent = enabled ? 'v1.6.5 独立版' : 'v1.6.5 · 总开关已关';
+    masterBadge.textContent = enabled ? 'v1.6.6 独立版' : 'v1.6.6 · 总开关已关';
     masterBadge.style.background = enabled ? 'rgba(255, 255, 255, 0.2)' : 'rgba(244, 63, 94, 0.85)';
   };
   titleWrap.append(el('span', '', '万界角色档案库'), masterBadge);
@@ -2865,19 +3229,46 @@ export function openVaultModal(initialTab = 'library') {
   const renderTemplatesTab = () => {
     const store = getStore();
     const allTemplates = listAllTemplates();
+    const customCount = allTemplates.filter((t) => !t.builtin).length;
 
     const topCard = el('div', 'cv-card');
     const headRow = el('div', 'cv-row');
     headRow.style.justifyContent = 'space-between';
-    const headTitle = el('div', '', `自定义建档模板管理（共 ${allTemplates.length} 套 · 随备份 JSON 一并导出）`);
+    const headTitle = el('div', '', `建档模板管理（共 ${allTemplates.length} 套 · 自定义 ${customCount} 套）`);
     headTitle.style.cssText = 'font-size:13px;font-weight:700;color:#0f172a;';
     const addTplBtn = el('button', 'cv-btn cv-btn-primary cv-btn-sm', '+ 新建自定义模板');
     addTplBtn.type = 'button';
     addTplBtn.addEventListener('click', () => openTemplateEditorModal(null, () => renderBodyOnly()));
     headRow.append(headTitle, addTplBtn);
+
+    const toolRow = el('div', 'cv-row');
+    const aiMakerBtn = el('button', 'cv-btn cv-btn-success cv-btn-sm', '🤖 AI 制作模板助手');
+    aiMakerBtn.type = 'button';
+    aiMakerBtn.addEventListener('click', () => openAiTemplateMakerModal(() => renderBodyOnly()));
+
+    const impTplBtn = el('button', 'cv-btn cv-btn-info cv-btn-sm', '导入模板 (文件/粘贴)');
+    impTplBtn.type = 'button';
+    impTplBtn.addEventListener('click', () => openTemplateImportModal(() => renderBodyOnly()));
+
+    const expAllTplBtn = el('button', 'cv-btn cv-btn-sm', `导出全部自定义模板 (${customCount})`);
+    expAllTplBtn.type = 'button';
+    expAllTplBtn.addEventListener('click', () => {
+      const payload = exportTemplatesPayload(null);
+      if (!payload.count) {
+        showToast('当前还没有自定义模板；你也可以点击下方任意模板卡片的「导出JSON」单独导出参考', 'info');
+        return;
+      }
+      const stamp = new Date().toISOString().slice(0, 10);
+      downloadJson(payload, `character-vault-templates-${stamp}.json`);
+      showToast(`已导出 ${payload.count} 套自定义建档模板`, 'success', { logAction: '批量导出角色模板' });
+    });
+
+    toolRow.append(aiMakerBtn, impTplBtn, expAllTplBtn);
+
     topCard.append(
       headRow,
-      el('div', 'cv-muted', '可自由撰写总提示词与各字段引导语；设为默认后，手动建档、扫描批量建档、自动建档协议世界书与世界书分段标题均同步生效。')
+      toolRow,
+      el('div', 'cv-muted', '支持单独/批量导入导出模板 JSON，或用「AI 制作模板助手」直接生成 / 复制完整说明书给外部 AI 定制成品模板。设为默认后，手动建档、扫描建档、自动建档协议与世界书标题同步生效。')
     );
     body.appendChild(topCard);
 
@@ -2912,11 +3303,19 @@ export function openVaultModal(initialTab = 'library') {
         acts.appendChild(useBtn);
       }
 
+      const expOneBtn = el('button', 'cv-btn cv-btn-sm', '导出JSON');
+      expOneBtn.type = 'button';
+      expOneBtn.addEventListener('click', () => {
+        const payload = exportTemplatesPayload([t.id]);
+        downloadJson(payload, `character-vault-template-${safeFileSegment(t.name)}.json`);
+        showToast(`已导出模板「${t.name}」`, 'success', { logAction: '导出单个角色模板' });
+      });
+
       if (t.builtin) {
         const copyBtn = el('button', 'cv-btn cv-btn-sm cv-btn-info', '复制并自定义');
         copyBtn.type = 'button';
         copyBtn.addEventListener('click', () => openTemplateEditorModal({ ...t, id: '', builtin: false }, () => renderBodyOnly()));
-        acts.appendChild(copyBtn);
+        acts.append(copyBtn, expOneBtn);
       } else {
         const editBtn = el('button', 'cv-btn cv-btn-sm cv-btn-info', '编辑提示词');
         editBtn.type = 'button';
@@ -2929,7 +3328,7 @@ export function openVaultModal(initialTab = 'library') {
           showToast(`已删除自定义模板「${t.name}」`, 'info', { logAction: '删除自定义模板' });
           renderBodyOnly();
         });
-        acts.append(editBtn, delBtn);
+        acts.append(editBtn, expOneBtn, delBtn);
       }
       r1.append(titleBox, acts);
 
