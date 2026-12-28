@@ -47,6 +47,8 @@ let decorateTimer = null;
 let protocolBindTimer = null;
 let bindingEvalTimer = null;
 let pendingIsNewChat = false;
+let pendingBindNotify = false;
+let lastNotifiedBoundKey = '';
 const eventCleanups = [];
 const processedBlockKeys = new Set();
 let lastActiveChat = { chatId: '', wbName: '', charName: '' };
@@ -64,7 +66,7 @@ function updateWandMenuLabel() {
   if (span) span.textContent = isPluginActive() ? '万界角色档案库' : '万界角色档案库 (已关)';
 }
 
-function syncPluginRuntimeState() {
+function syncPluginRuntimeState({ notifyBind = false } = {}) {
   applyFloatingButtonStyle();
   updateWandMenuLabel();
   if (!isPluginActive()) {
@@ -84,11 +86,11 @@ function syncPluginRuntimeState() {
   }
   attachChatDomObserver();
   snapshotCurrentChatBinding();
-  scheduleEnsureProtocolBound(450);
+  scheduleEnsureProtocolBound(450, { notify: notifyBind });
   scheduleDecorateDom(120);
 }
 
-function applyBindingEvaluation({ isNewChat = false } = {}) {
+function applyBindingEvaluation({ isNewChat = false, notifyBind = true } = {}) {
   const res = evaluateBindingForCurrentChat({ isNewChat });
   if (res.changed) {
     if (res.enabled) {
@@ -103,7 +105,7 @@ function applyBindingEvaluation({ isNewChat = false } = {}) {
       addLog('info', '按绑定规则自动关闭插件总开关（休眠）', '当前角色卡与聊天未在绑定列表内');
     }
   }
-  syncPluginRuntimeState();
+  syncPluginRuntimeState({ notifyBind });
 }
 
 function scheduleBindingEvaluation({ isNewChat = false, delayMs = 340 } = {}) {
@@ -113,7 +115,7 @@ function scheduleBindingEvaluation({ isNewChat = false, delayMs = 340 } = {}) {
     bindingEvalTimer = null;
     const isNew = pendingIsNewChat;
     pendingIsNewChat = false;
-    applyBindingEvaluation({ isNewChat: isNew });
+    applyBindingEvaluation({ isNewChat: isNew, notifyBind: true });
   }, delayMs);
 }
 
@@ -221,19 +223,48 @@ function mountWandMenuEntry() {
   return true;
 }
 
-function scheduleEnsureProtocolBound(delayMs = 800) {
+function scheduleEnsureProtocolBound(delayMs = 800, { notify = false } = {}) {
+  if (notify) pendingBindNotify = true;
   if (protocolBindTimer) clearTimeout(protocolBindTimer);
   if (!isPluginActive()) return;
   protocolBindTimer = setTimeout(async () => {
+    protocolBindTimer = null;
+    const wantNotify = pendingBindNotify;
+    pendingBindNotify = false;
     const store = getStore();
     if (!isPluginActive() || !store.autoBindProtocolWorldbook || !hasWorldbookWriteCapability()) return;
     const ctx = getSTContext();
-    if (!ctx?.chat?.length && !ctx?.characterId) return;
+    const hasCharacter = ctx?.characterId !== undefined && ctx?.characterId !== null && ctx?.characterId !== '';
+    const hasChatContext = Boolean(ctx?.chat?.length || ctx?.chatId || ctx?.groupId || hasCharacter);
+    if (!hasChatContext) return;
     try {
       const res = await syncProtocolEntryToChatWorldbook(store.defaultTemplate || 'nsfw_harem');
       snapshotCurrentChatBinding();
-      if (res?.created || res?.updated) {
+      if (!res?.ok || !res?.wbName) return;
+
+      const chatKey = normalizeChatKey(ctx?.chatId || '') || (ctx?.groupId ? `group:${ctx.groupId}` : `char:${ctx?.characterId ?? ''}`);
+      const boundKey = `${chatKey}::${res.wbName}`;
+      const isNewBindingNotice = boundKey !== lastNotifiedBoundKey;
+
+      if (res.createdWorldbook || res.created) {
         addLog('info', '自动绑定建档协议世界书', `已写入当前聊天世界书「${res.wbName}」`);
+      } else if (res.updated) {
+        addLog('info', '同步更新建档协议世界书', `已更新当前聊天世界书「${res.wbName}」`);
+      }
+
+      if (store.notifyOnChatWorldbookBind !== false && (res.createdWorldbook || res.created || (wantNotify && isNewBindingNotice))) {
+        lastNotifiedBoundKey = boundKey;
+        const charLabel = String(ctx?.name2 || ctx?.characters?.[ctx?.characterId]?.name || '').trim();
+        const prefix = charLabel ? `【${charLabel}】` : '';
+        if (res.createdWorldbook) {
+          showToast(`✦ ${prefix}已自动新建并绑定聊天世界书「${res.wbName}」`, 'success', { duration: 4200 });
+        } else if (res.created) {
+          showToast(`✦ ${prefix}已绑定聊天世界书「${res.wbName}」并写入建档协议`, 'success', { duration: 4200 });
+        } else if (res.updated) {
+          showToast(`✦ ${prefix}已绑定聊天世界书「${res.wbName}」（建档协议已更新）`, 'info', { duration: 3600 });
+        } else {
+          showToast(`✦ ${prefix}当前聊天已绑定世界书「${res.wbName}」（建档协议就绪）`, 'info', { duration: 3200 });
+        }
       }
     } catch (err) {
       addLog('error', '自动绑定建档协议失败', err.message || String(err));
@@ -581,6 +612,8 @@ function teardownExtension() {
     bindingEvalTimer = null;
   }
   pendingIsNewChat = false;
+  pendingBindNotify = false;
+  lastNotifiedBoundKey = '';
   if (menuObserver) {
     menuObserver.disconnect();
     menuObserver = null;

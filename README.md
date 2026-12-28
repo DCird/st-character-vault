@@ -1,6 +1,6 @@
 # 万界角色档案库 (Character Vault)
 
-[![Version](https://img.shields.io/badge/version-1.7.0-0ea5e9?style=flat-square)](./CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-1.7.1-0ea5e9?style=flat-square)](./CHANGELOG.md)
 [![SillyTavern](https://img.shields.io/badge/SillyTavern-%3E%3D1.12.0-6366f1?style=flat-square)](https://github.com/SillyTavern/SillyTavern)
 [![License](https://img.shields.io/badge/license-MIT-10b981?style=flat-square)](./LICENSE)
 [![Mobile](https://img.shields.io/badge/Mobile-Touch%20Ready-f59e0b?style=flat-square)](#核心特性)
@@ -56,7 +56,7 @@ git clone https://github.com/DCird/st-character-vault.git
 ## 核心特性
 
 ### 1. 无感自动建档协议与智能防重 / 静音
-- **绝不改动原卡世界书**：自动向**当前聊天世界书**写入常驻蓝灯协议条目 `系统:万界档案自动建档协议`，并在协议内动态注入主库**已收录角色名单**。
+- **绝不改动原卡世界书 + 自动绑定即时通知**：进入新角色卡或新建聊天时，自动向**当前聊天世界书**写入常驻蓝灯协议条目 `系统:万界档案自动建档协议`（动态注入主库**已收录角色名单**），并弹出清晰的顶部通知提示当前绑定的聊天世界书名（可在「接口与设置」随时开关）。
 - **防重复建档**：若主 AI 对已收录角色再次输出 `<cv_archive_new>`，插件硬拦截并直接复用主库原档，不覆盖精修内容、不弹多余弹窗。
 - **单回复多角色排队验收**：单条回复出现多名新角色时，全部草稿先落盘 `pendingDrafts` 防丢失，再按 `(1/N)` 顺序排队弹出编辑窗口；误关弹窗可随时点击聊天里的琥珀色徽章或主库顶部横幅恢复。
 - **本聊排除（静音）机制**：在主档案库手动点「移出本聊」后，该角色会被记入本聊排除名单，后续按需关键词同步、防复建及全自动更新均不会再强行写回本聊世界书（手动再点「同步本聊」即解除）。
@@ -84,7 +84,8 @@ git clone https://github.com/DCird/st-character-vault.git
 - **0 Token 直抓 7 大实测可用图源**：Fandom 官方维基（`i0.wp.com` 加速）、Bing 去硬裁切高颜值图搜、萌娘百科（`opensearch + pageimages`）、VNDB 官方立绘、Bangumi、AniList、中/英维基百科，并支持选填 Serper.dev Google 搜图与本地上传 / 剪贴板粘贴截图。
 - **轻量化与高清兼得**：日常展示与备份均压缩为 WebP 存入浏览器 `IndexedDB`（单张仅约 15～35 KB）；点击头像/立绘进入全屏灯箱鉴赏时自动加载高清原图（离线自动回退压缩图）。
 
-### 6. 自定义触控悬浮球 & 完整运行日志
+### 6. 6 套面板主题风格、自定义触控悬浮球 & 完整运行日志
+- **6 套面板主题风格（含黑夜 / 纯黑 / 护眼模式）**：内置「☀️ 晴空浅白」「🌙 暗夜深邃」「🖤 曜石纯黑」「🌌 星穹紫夜」「🌲 幽林墨绿」「📜 羊皮暖纸」6 套主题，支持面板右上角一键轮换或「接口与设置」可视化色卡实时切换，覆盖主面板、全部子弹窗与删聊确认弹窗。
 - 悬浮球支持手机触控与鼠标自由拖动、松手左右边缘吸附、位置记忆与可选闲置 3 秒贴边半隐；内置 6 套配色主题 + 自定义颜色、3 种形状、SVG 图标 / Emoji / 自定义小图、尺寸与透明度调节。
 - 独立 **「运行日志」** 页签全程记录建档、同步、抓取进度与具体报错原因，支持「仅看错误」与一键复制排查；耗时操作自动弹出蓝色「进行中」状态提示。
 

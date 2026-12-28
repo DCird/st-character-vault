@@ -44,6 +44,57 @@ export const BUILTIN_TEMPLATES = {
   }
 };
 
+export const PANEL_THEMES = {
+  light: {
+    id: 'light',
+    label: '晴空浅白',
+    icon: '☀️',
+    dark: false,
+    previewBg: 'linear-gradient(135deg, #f8fafc 0%, #e0e7ff 100%)',
+    previewAccent: '#4f46e5'
+  },
+  dark: {
+    id: 'dark',
+    label: '暗夜深邃',
+    icon: '🌙',
+    dark: true,
+    previewBg: 'linear-gradient(135deg, #0b1120 0%, #1e293b 100%)',
+    previewAccent: '#818cf8'
+  },
+  oled: {
+    id: 'oled',
+    label: '曜石纯黑',
+    icon: '🖤',
+    dark: true,
+    previewBg: 'linear-gradient(135deg, #000000 0%, #141419 100%)',
+    previewAccent: '#38bdf8'
+  },
+  violet: {
+    id: 'violet',
+    label: '星穹紫夜',
+    icon: '🌌',
+    dark: true,
+    previewBg: 'linear-gradient(135deg, #110c1f 0%, #2e1065 100%)',
+    previewAccent: '#a78bfa'
+  },
+  forest: {
+    id: 'forest',
+    label: '幽林墨绿',
+    icon: '🌲',
+    dark: true,
+    previewBg: 'linear-gradient(135deg, #071412 0%, #134e4a 100%)',
+    previewAccent: '#34d399'
+  },
+  parchment: {
+    id: 'parchment',
+    label: '羊皮暖纸',
+    icon: '📜',
+    dark: false,
+    previewBg: 'linear-gradient(135deg, #f7f1e3 0%, #e7d7b9 100%)',
+    previewAccent: '#b45309'
+  }
+};
+
 export const DEFAULT_SETTINGS = {
   pluginEnabled: true, // Master switch: false = completely inactive / dormant
   autoSwitchByBinding: true, // Auto-enable on bound card/chat (and new chats of bound card), auto-disable on unbound
@@ -51,8 +102,10 @@ export const DEFAULT_SETTINGS = {
   defaultTemplate: 'nsfw_harem', // builtin or custom template id
   libraryViewMode: 'card', // 'card' | 'compact'
   templateViewMode: 'card', // 'card' | 'compact'
+  panelTheme: 'light', // 'light' | 'dark' | 'oled' | 'violet' | 'forest' | 'parchment'
   autoSyncOnMention: true,
   autoBindProtocolWorldbook: true,
+  notifyOnChatWorldbookBind: true,
   promptDeleteChatWorldbookOnChatDelete: true,
   autoFetchPortrait: true,
   portraitRating: 'safe', // legacy compat

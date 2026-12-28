@@ -308,8 +308,10 @@ export async function syncProtocolEntryToChatWorldbook(templateType = 'nsfw_hare
   const th = getTavernHelper();
   if (!hasWorldbookWriteCapability()) return { ok: false, reason: 'no_capability' };
 
+  const prevWbName = getCurrentChatWorldbookNameSafe();
   const wbName = await th.getOrCreateChatWorldbook('current');
   if (!wbName) return { ok: false, reason: 'no_chat_wb' };
+  const createdWorldbook = !prevWbName || prevWbName !== wbName;
   trackCurrentChatBinding(wbName);
 
   const content = buildProtocolWorldbookContent(
@@ -323,7 +325,7 @@ export async function syncProtocolEntryToChatWorldbook(templateType = 'nsfw_hare
 
   if (existing && th.updateWorldbookWith) {
     if (existing.content === content && existing.enabled !== false) {
-      return { ok: true, wbName, updated: false, unchanged: true };
+      return { ok: true, wbName, createdWorldbook, updated: false, unchanged: true };
     }
     await th.updateWorldbookWith(
       wbName,
@@ -348,7 +350,7 @@ export async function syncProtocolEntryToChatWorldbook(templateType = 'nsfw_hare
         }),
       { render: 'debounced' }
     );
-    return { ok: true, wbName, updated: true };
+    return { ok: true, wbName, createdWorldbook, updated: true };
   }
 
   if (th.createWorldbookEntries) {
@@ -379,7 +381,7 @@ export async function syncProtocolEntryToChatWorldbook(templateType = 'nsfw_hare
       ],
       { render: 'debounced' }
     );
-    return { ok: true, wbName, created: true };
+    return { ok: true, wbName, createdWorldbook, created: true };
   }
   return { ok: false, reason: 'no_writer' };
 }

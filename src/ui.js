@@ -1,5 +1,6 @@
 import {
   BUILTIN_TEMPLATES,
+  PANEL_THEMES,
   addTemplateCategory,
   analyzeImportPayload,
   analyzeTemplatesImport,
@@ -88,10 +89,36 @@ const LIGHTBOX_ID = 'cv-lightbox-overlay';
 const DEL_WB_MODAL_ID = 'cv-del-wb-confirm-overlay';
 const TOAST_BOX_ID = 'cv-toast-box';
 
+export function getActivePanelThemeId() {
+  const raw = String(getStore().panelTheme || 'light').trim();
+  return PANEL_THEMES[raw] ? raw : 'light';
+}
+
+export function applyPanelThemeToDom(themeId = null) {
+  const id = PANEL_THEMES[themeId] ? themeId : getActivePanelThemeId();
+  for (const overlayId of [OVERLAY_ID, SUB_OVERLAY_ID, DEL_WB_MODAL_ID]) {
+    const node = document.getElementById(overlayId);
+    if (node) node.setAttribute('data-cv-theme', id);
+  }
+  return id;
+}
+
+export function setPanelTheme(themeId) {
+  const id = PANEL_THEMES[themeId] ? themeId : 'light';
+  const s = getStore();
+  s.panelTheme = id;
+  saveStore(s);
+  applyPanelThemeToDom(id);
+  return PANEL_THEMES[id];
+}
+
 function el(tag, className = '', text = '') {
   const node = document.createElement(tag);
   if (className) node.className = className;
   if (text !== '') node.textContent = text;
+  if (className && (className.includes('cv-overlay') || className.includes('cv-sub-overlay'))) {
+    node.setAttribute('data-cv-theme', getActivePanelThemeId());
+  }
   return node;
 }
 
@@ -373,8 +400,7 @@ export function openPortraitModal(record, onChanged) {
 
   const head = el('div', 'cv-row');
   head.style.justifyContent = 'space-between';
-  const title = el('div', '', `轻量化立绘管理 · ${record.name}`);
-  title.style.cssText = 'font-size:14px;font-weight:700;color:#0369a1;';
+  const title = el('div', 'cv-sub-title', `轻量化立绘管理 · ${record.name}`);
   const closeBtn = el('button', 'cv-btn cv-btn-sm', '关闭');
   closeBtn.type = 'button';
   head.append(title, closeBtn);
@@ -776,8 +802,7 @@ export function openEditorModal(initialData, { title = '', diffFrom = null, onSa
 
   const head = el('div', 'cv-row');
   head.style.justifyContent = 'space-between';
-  const titleEl = el('div', '', title || (isExisting ? `编辑绿灯档案 · ${data.name}` : '新建 / 验收角色绿灯档案'));
-  titleEl.style.cssText = 'font-size:14px;font-weight:700;color:#0369a1;';
+  const titleEl = el('div', 'cv-sub-title', title || (isExisting ? `编辑绿灯档案 · ${data.name}` : '新建 / 验收角色绿灯档案'));
   const dismissEditor = () => {
     closeSubModal();
     if (isPendingDraft && data.name) {
@@ -1036,8 +1061,7 @@ function openAiUpdateOptionsModal(rec) {
 
   const head = el('div', 'cv-row');
   head.style.justifyContent = 'space-between';
-  const titleEl = el('div', '', `AI 更新设置 · ${rec.name}`);
-  titleEl.style.cssText = 'font-size:14px;font-weight:700;color:#0369a1;';
+  const titleEl = el('div', 'cv-sub-title', `AI 更新设置 · ${rec.name}`);
   const closeBtn = el('button', 'cv-btn cv-btn-sm', '取消');
   closeBtn.type = 'button';
   closeBtn.addEventListener('click', () => closeSubModal());
@@ -1126,8 +1150,7 @@ function openTemplateEditorModal(initialTpl = null, onSaved = null) {
 
   const head = el('div', 'cv-row');
   head.style.justifyContent = 'space-between';
-  const titleEl = el('div', '', isEdit ? `编辑自定义模板 · ${tpl.name}` : '新建自定义建档模板');
-  titleEl.style.cssText = 'font-size:14px;font-weight:700;color:#0369a1;';
+  const titleEl = el('div', 'cv-sub-title', isEdit ? `编辑自定义模板 · ${tpl.name}` : '新建自定义建档模板');
   const closeBtn = el('button', 'cv-btn cv-btn-sm', '取消');
   closeBtn.type = 'button';
   closeBtn.addEventListener('click', () => closeSubModal());
@@ -1244,8 +1267,7 @@ function openTemplateImportModal(onImported = null) {
 
   const head = el('div', 'cv-row');
   head.style.justifyContent = 'space-between';
-  const titleEl = el('div', '', '导入角色建档模板（JSON 文件 / 直接粘贴 AI 回复）');
-  titleEl.style.cssText = 'font-size:14px;font-weight:700;color:#0369a1;';
+  const titleEl = el('div', 'cv-sub-title', '导入角色建档模板（JSON 文件 / 直接粘贴 AI 回复）');
   const closeBtn = el('button', 'cv-btn cv-btn-sm', '关闭');
   closeBtn.type = 'button';
   closeBtn.addEventListener('click', () => closeSubModal());
@@ -1270,8 +1292,7 @@ function openTemplateImportModal(onImported = null) {
   pasteArea.placeholder =
     '可直接粘贴模板 JSON，或直接粘贴 AI 生成的整段回复（自动识别 ```json 代码块、单模板对象、模板数组或备份文件）。';
 
-  const previewBox = el('div', 'cv-card');
-  previewBox.style.background = '#f8fafc';
+  const previewBox = el('div', 'cv-card cv-surface-soft');
   const previewText = el('div', 'cv-muted', '选择文件或粘贴内容后点击「解析预览」即可查看将要导入的模板。');
   previewBox.appendChild(previewText);
 
@@ -1310,7 +1331,7 @@ function openTemplateImportModal(onImported = null) {
       if (currentAnalysis.fresh.length) parts.push(`新增 ${currentAnalysis.fresh.length} 套（${freshNames}）`);
       if (currentAnalysis.conflicts.length) parts.push(`同名/同ID冲突 ${currentAnalysis.conflicts.length} 套（${conflictNames}）`);
       previewText.textContent = parts.join(' ｜ ');
-      previewText.style.color = '#0f172a';
+      previewText.className = 'cv-muted cv-text-strong';
 
       actRow.style.display = 'flex';
       if (currentAnalysis.conflicts.length > 0) {
@@ -1325,7 +1346,7 @@ function openTemplateImportModal(onImported = null) {
     } catch (err) {
       currentAnalysis = null;
       previewText.textContent = `解析失败：${err.message || err}`;
-      previewText.style.color = '#be123c';
+      previewText.className = 'cv-muted cv-text-danger';
       actRow.style.display = 'none';
     }
   };
@@ -1347,7 +1368,7 @@ function openTemplateImportModal(onImported = null) {
     pasteArea.value = '';
     currentAnalysis = null;
     previewText.textContent = '已清空，请重新选择文件或粘贴模板 JSON。';
-    previewText.style.color = '';
+    previewText.className = 'cv-muted';
     actRow.style.display = 'none';
   });
 
@@ -1423,8 +1444,7 @@ function openAiTemplateMakerModal(onSaved = null) {
 
   const head = el('div', 'cv-row');
   head.style.justifyContent = 'space-between';
-  const titleEl = el('div', '', 'AI 制作角色建档模板助手');
-  titleEl.style.cssText = 'font-size:14px;font-weight:700;color:#0369a1;';
+  const titleEl = el('div', 'cv-sub-title', 'AI 制作角色建档模板助手');
   const closeBtn = el('button', 'cv-btn cv-btn-sm', '关闭');
   closeBtn.type = 'button';
   closeBtn.addEventListener('click', () => closeSubModal());
@@ -1447,9 +1467,7 @@ function openAiTemplateMakerModal(onSaved = null) {
   fReq.append(el('span', '', '你的模板定制要求（会直接拼入发给 AI 的规范提示词）'), reqInp);
 
   // Mode 1: Direct one-click generation via configured API preset
-  const directCard = el('div', 'cv-card');
-  directCard.style.background = '#f0f9ff';
-  directCard.style.borderColor = '#bae6fd';
+  const directCard = el('div', 'cv-card cv-card-info');
   const directRow = el('div', 'cv-row');
   directRow.style.justifyContent = 'space-between';
   const directBtn = el('button', 'cv-btn cv-btn-primary cv-btn-sm', '⚡ 用当前接口一键生成成品模板');
@@ -1559,8 +1577,7 @@ function openTemplateCategoriesModal(onChanged = null) {
 
   const head = el('div', 'cv-row');
   head.style.justifyContent = 'space-between';
-  const titleEl = el('div', '', '管理模板分类');
-  titleEl.style.cssText = 'font-size:14px;font-weight:700;color:#0369a1;';
+  const titleEl = el('div', 'cv-sub-title', '管理模板分类');
   const closeBtn = el('button', 'cv-btn cv-btn-sm', '完成');
   closeBtn.type = 'button';
   closeBtn.addEventListener('click', () => closeSubModal());
@@ -1677,8 +1694,7 @@ function openLibraryFoldersModal(onChanged = null) {
 
   const head = el('div', 'cv-row');
   head.style.justifyContent = 'space-between';
-  const titleEl = el('div', '', '管理档案库文件夹');
-  titleEl.style.cssText = 'font-size:14px;font-weight:700;color:#0369a1;';
+  const titleEl = el('div', 'cv-sub-title', '管理档案库文件夹');
   const closeBtn = el('button', 'cv-btn cv-btn-sm', '完成');
   closeBtn.type = 'button';
   closeBtn.addEventListener('click', () => closeSubModal());
@@ -1793,8 +1809,7 @@ function openMoveRecordFolderModal(rec, onMoved = null) {
 
   const head = el('div', 'cv-row');
   head.style.justifyContent = 'space-between';
-  const titleEl = el('div', '', `归类至文件夹 · ${rec.name}`);
-  titleEl.style.cssText = 'font-size:14px;font-weight:700;color:#0369a1;';
+  const titleEl = el('div', 'cv-sub-title', `归类至文件夹 · ${rec.name}`);
   const closeBtn = el('button', 'cv-btn cv-btn-sm', '取消');
   closeBtn.type = 'button';
   closeBtn.addEventListener('click', () => closeSubModal());
@@ -1916,14 +1931,35 @@ export function openVaultModal(initialTab = 'library') {
   const masterBadge = el('span', 'cv-badge-ver', '');
   const updateHeaderState = () => {
     const enabled = getStore().pluginEnabled !== false;
-    masterBadge.textContent = enabled ? 'v1.7.0 独立版' : 'v1.7.0 · 总开关已关';
+    masterBadge.textContent = enabled ? 'v1.7.1 独立版' : 'v1.7.1 · 总开关已关';
     masterBadge.style.background = enabled ? 'rgba(255, 255, 255, 0.2)' : 'rgba(244, 63, 94, 0.85)';
   };
   titleWrap.append(el('span', '', '万界角色档案库'), masterBadge);
   updateHeaderState();
-  const closeBtn = el('button', 'cv-btn cv-btn-sm', '关闭');
+
+  const headerActs = el('div', 'cv-header-acts');
+  const themeOrder = Object.keys(PANEL_THEMES);
+  const quickThemeBtn = el('button', 'cv-btn cv-btn-sm cv-header-btn', '');
+  quickThemeBtn.type = 'button';
+  quickThemeBtn.title = '一键切换面板主题风格（全部 6 套主题也可在「接口与设置」挑选）';
+  const updateQuickThemeBtn = () => {
+    const t = PANEL_THEMES[getActivePanelThemeId()] || PANEL_THEMES.light;
+    quickThemeBtn.textContent = `${t.icon} ${t.label}`;
+  };
+  updateQuickThemeBtn();
+  quickThemeBtn.addEventListener('click', () => {
+    const curId = getActivePanelThemeId();
+    const nextId = themeOrder[(themeOrder.indexOf(curId) + 1) % themeOrder.length];
+    const nextTheme = setPanelTheme(nextId);
+    updateQuickThemeBtn();
+    showToast(`已切换面板主题：${nextTheme.icon} ${nextTheme.label}`, 'info', { duration: 1800 });
+    if (currentTab === 'settings') renderBodyOnly();
+  });
+
+  const closeBtn = el('button', 'cv-btn cv-btn-sm cv-header-btn', '关闭');
   closeBtn.type = 'button';
-  header.append(titleWrap, closeBtn);
+  headerActs.append(quickThemeBtn, closeBtn);
+  header.append(titleWrap, headerActs);
 
   const tabsBar = el('div', 'cv-tabs');
   const body = el('div', 'cv-body');
@@ -1997,9 +2033,7 @@ export function openVaultModal(initialTab = 'library') {
     folderCard.style.padding = '8px 10px';
     const folderHead = el('div', 'cv-row');
     folderHead.style.justifyContent = 'space-between';
-    const fldTitle = el('span', 'cv-muted', `📁 文件夹分类（独立于标签与作品筛选，支持叠加组合）`);
-    fldTitle.style.fontWeight = '700';
-    fldTitle.style.color = '#334155';
+    const fldTitle = el('span', 'cv-muted cv-label-strong', `📁 文件夹分类（独立于标签与作品筛选，支持叠加组合）`);
     const manageFldBtn = el('button', 'cv-btn cv-btn-xs cv-btn-info', folders.length ? '管理 / 新建文件夹' : '+ 新建文件夹');
     manageFldBtn.type = 'button';
     manageFldBtn.addEventListener('click', () => openLibraryFoldersModal(() => renderBodyOnly()));
@@ -2114,8 +2148,7 @@ export function openVaultModal(initialTab = 'library') {
     let delBatchBtn = null;
     let moveBatchBtn = null;
     if (batchSelectMode) {
-      const batchBar = el('div', 'cv-row');
-      batchBar.style.cssText = 'padding-top:6px;border-top:1px dashed #cbd5e1;';
+      const batchBar = el('div', 'cv-row cv-batch-bar');
       selAllBtn = el('button', 'cv-btn cv-btn-sm', '');
       selAllBtn.type = 'button';
       selAllBtn.addEventListener('click', () => {
@@ -2196,12 +2229,11 @@ export function openVaultModal(initialTab = 'library') {
       // Pending unsaved drafts banner (so accidental modal close / lag NEVER loses a draft!)
       const pendingList = listPendingDrafts();
       if (pendingList.length > 0) {
-        const pCard = el('div', 'cv-card');
-        pCard.style.cssText = 'background:#fffbeb;border-color:#f59e0b;';
+        const pCard = el('div', 'cv-card cv-card-warn');
         const pHead = el('div', 'cv-row');
         pHead.style.justifyContent = 'space-between';
-        const pTitle = el('div', '', `⏳ 待验收角色草稿 (${pendingList.length} 份) — 误关弹窗可随时恢复编辑或一键入库`);
-        pTitle.style.cssText = 'font-size:12.5px;font-weight:700;color:#b45309;';
+        const pTitle = el('div', 'cv-text-warn', `⏳ 待验收角色草稿 (${pendingList.length} 份) — 误关弹窗可随时恢复编辑或一键入库`);
+        pTitle.style.cssText = 'font-size:12.5px;font-weight:700;';
         const pHeadActs = el('div', 'cv-row');
         const saveAllDraftBtn = el('button', 'cv-btn cv-btn-sm cv-btn-success', '全部一键入库');
         saveAllDraftBtn.type = 'button';
@@ -2253,14 +2285,13 @@ export function openVaultModal(initialTab = 'library') {
         pCard.appendChild(pHead);
 
         for (const item of pendingList) {
-          const row = el('div', 'cv-row');
-          row.style.cssText = 'justify-content:space-between;padding-top:4px;border-top:1px dashed #fde68a;';
+          const row = el('div', 'cv-row cv-draft-row');
           const lbl = el(
             'span',
-            '',
+            'cv-text-warn-2',
             `${item.mode === 'update' ? '↻ [更新] ' : '✦ [新档] '}${item.draft.name}${item.draft.work ? ` · ${item.draft.work}` : ''}`
           );
-          lbl.style.cssText = 'font-size:12px;font-weight:600;color:#92400e;';
+          lbl.style.cssText = 'font-size:12px;font-weight:600;';
           const rBtns = el('div', 'cv-row');
           const editD = el('button', 'cv-btn cv-btn-sm cv-btn-primary', '恢复编辑');
           editD.type = 'button';
@@ -3023,9 +3054,7 @@ export function openVaultModal(initialTab = 'library') {
     const presetBox = el('div', 'cv-preset-box');
 
     const presetSelRow = el('div', 'cv-row');
-    const presetLbl = el('span', 'cv-muted', '接口预设：');
-    presetLbl.style.fontWeight = '700';
-    presetLbl.style.color = '#334155';
+    const presetLbl = el('span', 'cv-muted cv-label-strong', '接口预设：');
     const presetSel = el('select', 'cv-select');
     presetSel.style.flex = '1';
     presetSelRow.append(presetLbl, presetSel);
@@ -3353,6 +3382,7 @@ export function openVaultModal(initialTab = 'library') {
     };
 
     const tAutoProto = makeToggle('自动绑定「建档协议世界书」至当前聊天（AI 遇新角色自动附带固定标签，插件无感自动收录并折叠为极简徽章）', store.autoBindProtocolWorldbook !== false);
+    const tNotifyWbBind = makeToggle('进入新角色卡或新聊天自动绑定聊天世界书时弹出顶部通知提示', store.notifyOnChatWorldbookBind !== false);
     const tDelWbPrompt = makeToggle('删除聊天后弹窗询问是否删除该聊天绑定的世界书（必须手动点击确认按钮才会删，点外部/关闭/意外均不删）', store.promptDeleteChatWorldbookOnChatDelete !== false);
     const tAutoPic = makeToggle('新建档案时自动无 AI 直抓立绘（7 大可靠图源）并压缩保存', store.autoFetchPortrait);
     const tAutoSync = makeToggle('聊天中提到主档案库已有角色时，自动同步为当前聊天绿灯条目', store.autoSyncOnMention);
@@ -3392,8 +3422,44 @@ export function openVaultModal(initialTab = 'library') {
     const pf4 = el('label', 'cv-field');
     pf4.append(el('span', '', 'Serper.dev Google 搜图 Key（选填，专攻真人影视/极冷门角色）'), serperInp);
 
-    prefCard.append(pf1, pf2, pf3, pf4, tAutoProto.w, protoRow, tDelWbPrompt.w, tAutoPic.w, tAutoSync.w, tFab.w);
+    prefCard.append(pf1, pf2, pf3, pf4, tAutoProto.w, tNotifyWbBind.w, protoRow, tDelWbPrompt.w, tAutoPic.w, tAutoSync.w, tFab.w);
     body.appendChild(prefCard);
+
+    // --- Panel Theme Style Picker Card (6 Curated Themes, Instant Live Switch!) ---
+    const panelThemeCard = el('div', 'cv-card');
+    panelThemeCard.appendChild(el('div', 'cv-sec-title', '面板主题风格（点击即实时切换，也可随时点右上角主题按钮快速轮换）'));
+    const panelThemeGrid = el('div', 'cv-theme-grid');
+    const panelThemeBtns = new Map();
+    const refreshPanelThemeChips = () => {
+      const curThemeId = getActivePanelThemeId();
+      for (const [tid, btn] of panelThemeBtns.entries()) {
+        btn.className = `cv-theme-chip${curThemeId === tid ? ' cv-theme-chip-active' : ''}`;
+      }
+      updateQuickThemeBtn();
+    };
+    for (const t of Object.values(PANEL_THEMES)) {
+      const chip = el('button', 'cv-theme-chip');
+      chip.type = 'button';
+      const sw = el('span', 'cv-theme-swatch');
+      sw.style.background = t.previewBg;
+      const dot = el('span', 'cv-theme-swatch-dot');
+      dot.style.background = t.previewAccent;
+      sw.appendChild(dot);
+      chip.append(sw, el('span', '', `${t.icon} ${t.label}`));
+      chip.addEventListener('click', () => {
+        setPanelTheme(t.id);
+        refreshPanelThemeChips();
+        showToast(`已切换面板主题为「${t.icon} ${t.label}」`, 'success', { duration: 2000, logAction: '切换面板主题' });
+      });
+      panelThemeBtns.set(t.id, chip);
+      panelThemeGrid.appendChild(chip);
+    }
+    refreshPanelThemeChips();
+    panelThemeCard.append(
+      panelThemeGrid,
+      el('div', 'cv-muted', '内置「晴空浅白」「暗夜深邃」「曜石纯黑」「星穹紫夜」「幽林墨绿」「羊皮暖纸」6 套主题，覆盖主面板、全部子弹窗与删聊安全确认窗。')
+    );
+    body.appendChild(panelThemeCard);
 
     // --- Floating Ball Customization Card (Real-time Preview + Live Update) ---
     const fabCard = el('div', 'cv-card');
@@ -3588,6 +3654,7 @@ export function openVaultModal(initialTab = 'library') {
       s.portraitMaxSide = parseInt(sideSel.value, 10) || 360;
       s.serperApiKey = serperInp.value.trim();
       s.autoBindProtocolWorldbook = tAutoProto.c.checked;
+      s.notifyOnChatWorldbookBind = tNotifyWbBind.c.checked;
       s.promptDeleteChatWorldbookOnChatDelete = tDelWbPrompt.c.checked;
       s.autoFetchPortrait = tAutoPic.c.checked;
       s.autoSyncOnMention = tAutoSync.c.checked;
@@ -3705,8 +3772,7 @@ export function openVaultModal(initialTab = 'library') {
     const topCard = el('div', 'cv-card');
     const headRow = el('div', 'cv-row');
     headRow.style.justifyContent = 'space-between';
-    const headTitle = el('div', '', `建档模板管理（共 ${allTemplates.length} 套 · 自定义 ${customCount} 套）`);
-    headTitle.style.cssText = 'font-size:13px;font-weight:700;color:#0f172a;';
+    const headTitle = el('div', 'cv-sec-title', `建档模板管理（共 ${allTemplates.length} 套 · 自定义 ${customCount} 套）`);
 
     const headActs = el('div', 'cv-row');
     const tplViewBtn = el(
@@ -3836,8 +3902,7 @@ export function openVaultModal(initialTab = 'library') {
         for (const t of filteredTpls) {
           const isDef = store.defaultTemplate === t.id;
           const cat = String(t.category || '').trim();
-          const row = el('div', 'cv-compact-row');
-          if (isDef) row.style.borderColor = '#4f46e5';
+          const row = el('div', `cv-compact-row${isDef ? ' cv-is-default' : ''}`);
 
           const info = el('div', 'cv-compact-info');
           info.appendChild(el('span', 'cv-compact-name', t.name));
@@ -3893,10 +3958,9 @@ export function openVaultModal(initialTab = 'library') {
       }
 
       for (const t of filteredTpls) {
-        const card = el('div', 'cv-card');
         const isDef = store.defaultTemplate === t.id;
         const cat = String(t.category || '').trim();
-        if (isDef) card.style.borderColor = '#4f46e5';
+        const card = el('div', `cv-card${isDef ? ' cv-is-default' : ''}`);
 
         const r1 = el('div', 'cv-row');
         r1.style.justifyContent = 'space-between';
@@ -3967,8 +4031,7 @@ export function openVaultModal(initialTab = 'library') {
 
     const head = el('div', 'cv-row');
     head.style.justifyContent = 'space-between';
-    const titleEl = el('div', '', `指定聊天绑定 · ${ch.name}`);
-    titleEl.style.cssText = 'font-size:14px;font-weight:700;color:#0369a1;';
+    const titleEl = el('div', 'cv-sub-title', `指定聊天绑定 · ${ch.name}`);
     const closeBtn2 = el('button', 'cv-btn cv-btn-sm', '关闭');
     closeBtn2.type = 'button';
     closeBtn2.addEventListener('click', () => closeSubModal());
@@ -4004,8 +4067,8 @@ export function openVaultModal(initialTab = 'library') {
         const info = el('div', 'cv-compact-info');
         info.style.flexDirection = 'column';
         info.style.alignItems = 'flex-start';
-        const nm = el('div', '', `${it.chatId}${isCur ? '（当前聊天）' : ''}`);
-        nm.style.cssText = 'font-size:12px;font-weight:700;color:#0f172a;word-break:break-all;';
+        const nm = el('div', 'cv-text-strong', `${it.chatId}${isCur ? '（当前聊天）' : ''}`);
+        nm.style.cssText = 'font-size:12px;font-weight:700;word-break:break-all;';
         info.appendChild(nm);
         if (it.lastMes) info.appendChild(el('div', 'cv-muted', it.lastMes));
 
@@ -4063,18 +4126,15 @@ export function openVaultModal(initialTab = 'library') {
     const hasRules = hasAnyBindingRules();
 
     // 1. Master Switch Card
-    const swCard = el('div', 'cv-card');
-    swCard.style.cssText = isEnabled
-      ? 'background:#ecfdf5;border-color:#10b981;'
-      : 'background:#fff1f2;border-color:#f43f5e;';
+    const swCard = el('div', `cv-card ${isEnabled ? 'cv-card-success' : 'cv-card-danger'}`);
     const swHead = el('div', 'cv-row');
     swHead.style.justifyContent = 'space-between';
     const swTitle = el(
       'div',
-      '',
+      isEnabled ? 'cv-text-success' : 'cv-text-danger',
       isEnabled ? '✅ 插件总开关：已开启（正常运行中）' : '⛔ 插件总开关：已关闭（完全休眠，等同未启用）'
     );
-    swTitle.style.cssText = `font-size:13.5px;font-weight:700;color:${isEnabled ? '#047857' : '#be123c'};`;
+    swTitle.style.cssText = 'font-size:13.5px;font-weight:700;';
     const swBtn = el(
       'button',
       `cv-btn cv-btn-sm ${isEnabled ? 'cv-btn-danger' : 'cv-btn-success'}`,
@@ -4433,21 +4493,18 @@ export function openDeleteChatWorldbookConfirmModal({
   overlay.setAttribute('role', 'alertdialog');
   overlay.setAttribute('aria-modal', 'true');
 
-  const modal = el('div', 'cv-sub-modal');
-  modal.style.borderColor = '#f43f5e';
+  const modal = el('div', 'cv-sub-modal cv-sub-modal-danger');
   modal.style.maxWidth = '440px';
 
-  const title = el('div', '', '检测到聊天已删除 · 是否清理绑定世界书？');
-  title.style.cssText = 'font-size:15px;font-weight:700;color:#be123c;';
+  const title = el('div', 'cv-text-danger', '检测到聊天已删除 · 是否清理绑定世界书？');
+  title.style.cssText = 'font-size:15px;font-weight:700;';
 
-  const infoBox = el('div', 'cv-card');
-  infoBox.style.background = '#fff1f2';
-  infoBox.style.borderColor = '#fecdd3';
+  const infoBox = el('div', 'cv-card cv-card-danger');
 
-  const line1 = el('div', '', `已删除聊天：${chatId || '当前聊天'}${charName ? `（角色：${charName}）` : ''}`);
-  line1.style.cssText = 'font-size:12.5px;color:#334155;word-break:break-all;';
-  const line2 = el('div', '', `关联的聊天世界书：${wbName}`);
-  line2.style.cssText = 'font-size:13px;font-weight:700;color:#9f1239;word-break:break-all;';
+  const line1 = el('div', 'cv-text-2', `已删除聊天：${chatId || '当前聊天'}${charName ? `（角色：${charName}）` : ''}`);
+  line1.style.cssText = 'font-size:12.5px;word-break:break-all;';
+  const line2 = el('div', 'cv-text-danger-2', `关联的聊天世界书：${wbName}`);
+  line2.style.cssText = 'font-size:13px;font-weight:700;word-break:break-all;';
 
   infoBox.append(line1, line2);
 
@@ -4456,8 +4513,7 @@ export function openDeleteChatWorldbookConfirmModal({
     infoBox.appendChild(line3);
   }
   if (sharedCount > 0) {
-    const warnShared = el('div', '', `⚠️ 注意：检测到另有 ${sharedCount} 个历史聊天记录也曾绑定同名世界书，如仍需使用请务必点「保留」！`);
-    warnShared.style.cssText = 'font-size:12px;font-weight:700;color:#b45309;background:#fef3c7;padding:6px 8px;border-radius:8px;';
+    const warnShared = el('div', 'cv-warn-strip', `⚠️ 注意：检测到另有 ${sharedCount} 个历史聊天记录也曾绑定同名世界书，如仍需使用请务必点「保留」！`);
     infoBox.appendChild(warnShared);
   }
 
