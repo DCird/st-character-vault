@@ -1931,7 +1931,7 @@ export function openVaultModal(initialTab = 'library') {
   const masterBadge = el('span', 'cv-badge-ver', '');
   const updateHeaderState = () => {
     const enabled = getStore().pluginEnabled !== false;
-    masterBadge.textContent = enabled ? 'v1.7.1 独立版' : 'v1.7.1 · 总开关已关';
+    masterBadge.textContent = enabled ? 'v1.7.2 独立版' : 'v1.7.2 · 总开关已关';
     masterBadge.style.background = enabled ? 'rgba(255, 255, 255, 0.2)' : 'rgba(244, 63, 94, 0.85)';
   };
   titleWrap.append(el('span', '', '万界角色档案库'), masterBadge);
@@ -4144,8 +4144,8 @@ export function openVaultModal(initialTab = 'library') {
     swBtn.addEventListener('click', () => {
       const next = setPluginEnabled(!isEnabled);
       notifyPluginStateChanged();
-      addLog('info', next ? '手动开启插件总开关' : '手动关闭插件总开关', next ? '插件已恢复运行' : '已隐藏悬浮球并停用所有自动侦测与绑定');
-      showToast(next ? '插件总开关已开启' : '插件总开关已关闭（完全休眠，可随时从魔杖菜单重新开启）', next ? 'success' : 'info');
+      addLog('info', next ? '手动开启插件总开关' : '手动关闭插件总开关', next ? '插件已恢复运行' : '已停用所有自动侦测与同步（悬浮球保留灰显方便随时开启）');
+      showToast(next ? '插件总开关已开启' : '插件总开关已关闭（自动功能已休眠，悬浮球保留方便随时点开）', next ? 'success' : 'info');
       renderAll();
     });
     swHead.append(swTitle, swBtn);

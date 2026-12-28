@@ -1,6 +1,6 @@
 # 万界角色档案库 (Character Vault)
 
-[![Version](https://img.shields.io/badge/version-1.7.1-0ea5e9?style=flat-square)](./CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-1.7.2-0ea5e9?style=flat-square)](./CHANGELOG.md)
 [![SillyTavern](https://img.shields.io/badge/SillyTavern-%3E%3D1.12.0-6366f1?style=flat-square)](https://github.com/SillyTavern/SillyTavern)
 [![License](https://img.shields.io/badge/license-MIT-10b981?style=flat-square)](./LICENSE)
 [![Mobile](https://img.shields.io/badge/Mobile-Touch%20Ready-f59e0b?style=flat-square)](#核心特性)
@@ -64,7 +64,7 @@ git clone https://github.com/DCird/st-character-vault.git
 - **消息无痕折叠**：兼容 SillyTavern DOMPurify 剥标签后的 HTML 结构，自动将楼层中的协议代码折叠为极简可点击徽章，不篡改原始消息文本。
 
 ### 2. 总开关与角色卡 / 指定聊天双粒度绑定
-- **彻底休眠的总开关**：关闭总开关后立即隐藏悬浮球、停用全部事件钩子与自动同步，等同未启用；随时可从魔杖菜单 `万界角色档案库 (已关)` 重新唤醒。
+- **彻底休眠的总开关（保留悬浮球入口）**：关闭总开关或切到未绑定角色卡时，立即停用全部自动协议绑定、消息侦测与按需同步，零打扰；悬浮球保持常驻并切为灰暗休眠态（仅当设置里主动关闭悬浮球才隐藏），随时点球即可打开面板或一键绑定。
 - **互斥双粒度绑定**：支持在专属 **「绑定与开关」** 页浏览全部酒馆角色卡，设为 **整卡绑定**（含该卡未来新建的每次聊天自动开启）或 **仅绑定特定聊天**；两者严格互斥切换清晰，解绑最后一条规则时若处于自动休眠态会自动恢复开启。
 
 ### 3. 独立「建档模板」、双视图 / 模板分类、导入导出与 AI 制模助手

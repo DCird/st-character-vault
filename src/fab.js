@@ -175,9 +175,14 @@ export function applyFloatingButtonStyle() {
   const el = document.getElementById(FAB_ID);
   if (!el) return;
   const store = getStore();
-  const active = store.pluginEnabled !== false && store.showFloatingButton !== false;
-  el.style.display = active ? 'flex' : 'none';
-  if (!active) return;
+  const visible = store.showFloatingButton !== false;
+  const isDormant = store.pluginEnabled === false;
+  el.style.display = visible ? 'flex' : 'none';
+  el.classList.toggle('cv-fab-dormant', isDormant);
+  el.title = isDormant
+    ? '万界角色档案库（当前未绑定/休眠，点击可打开面板或一键绑定）'
+    : '打开万界角色档案库（按住可拖动并吸附边缘）';
+  if (!visible) return;
   renderFabVisual(el, store.fab || {});
   applyFabPosition(el, false);
   scheduleAutoDock(el);
